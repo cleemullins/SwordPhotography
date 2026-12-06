@@ -52,14 +52,19 @@ COARSE_SCALE = 4              # downsampling for the coarse shift
 SEARCH_PX = 60                # refine search window around the coarse shift, each way (full resolution)
 MIN_OVERLAP_PX = 300          # least shared object width two neighbours need to be registered
 WEAK_SEAM_SCORE = 0.6         # below this the match is unreliable (e.g. mostly background between objects)
+OBJECT_COL_SHARE = 0.10       # a column shows the object if this share of the object rows is brighter than OBJECT_THRESHOLD
 
 
 # --- Runs -------------------------------------------------------------------
 
 # Log columns and length of 1/4" for each unit a run can be logged in.
 UNITS = {
-    "cm": {"target": "target_tape_cm", "actual": "actual_tape_cm", "suffix": "cm", "quarter_inch": 0.635},
-    "inch": {"target": "target_inch", "actual": "actual_inch", "suffix": "in", "quarter_inch": 0.25},
+    "cm": {"target": "target_tape_cm", "actual": "actual_tape_cm", "suffix": "cm", "quarter_inch": 0.635,
+           "ruler_top": 0.58},        # metric tape (2026-12): rows ~2400-2860 of 4032
+
+    "inch": {"target": "target_inch", "actual": "actual_inch", "suffix": "in", "quarter_inch": 0.25,
+             "ruler_top": 0.72},       # inch ruler along the bottom edge
+
 }
 
 
@@ -123,24 +128,38 @@ def list_runs():
 
 # --- Registration -----------------------------------------------------------
 
-def object_rows(gray):
-    """Rows covered by the object: the longest bright run above the ruler."""
+def frame_object_rows(gray, ruler_top):
+    """Rows of the object in one frame: the lowest bright run above the ruler (anything else on
+    the bed, such as a gray card, lies above the object). None if no run is tall enough."""
     h, w = gray.shape
     band = gray[:, w // 3: 2 * w // 3]
     bright = (np.median(band, axis=1) > OBJECT_THRESHOLD).astype(np.int8)
-    bright[int(h * 0.72):] = 0          # the ruler runs along the bottom
-    best, start = (0, 0), None
+    bright[int(h * ruler_top):] = 0
+    runs, start = [], None
     for y, b in enumerate(bright):
         if b and start is None:
             start = y
         if (not b or y == h - 1) and start is not None:
             end = y if not b else y + 1
-            if end - start > best[1] - best[0]:
-                best = (start, end)
+            if end - start >= h // 20:
+                runs.append((start, end))
             start = None
-    if best[1] - best[0] < h // 20:
-        return 0, int(h * 0.72)         # no clear object: use everything above the ruler
-    return best
+    return runs[-1] if runs else None
+
+
+def object_rows(grays, ruler_top):
+    """Rows covered by the object in any frame (a curved object, such as a blade with sori,
+    sits at different heights along its length)."""
+    found = [r for r in (frame_object_rows(g, ruler_top) for g in grays) if r]
+    if not found:
+        return 0, int(grays[0].shape[0] * ruler_top)   # no clear object: everything above the ruler
+    return min(r[0] for r in found), max(r[1] for r in found)
+
+
+def object_cols(gray, rows):
+    """Columns where the object shows somewhere within `rows`."""
+    share = (gray[rows[0]:rows[1]] > OBJECT_THRESHOLD).mean(axis=0)
+    return np.where(share > OBJECT_COL_SHARE)[0]
 
 
 def coarse_shift(a, b, rows):
@@ -162,7 +181,7 @@ def refine_shift(a, b, coarse, rows):
     cdx, cdy = coarse
     # Columns of A that B also sees, and where A shows the object.
     ov0, ov1 = int(max(0, cdx)) + SEARCH_PX, int(min(w, w + cdx)) - SEARCH_PX
-    obj = np.where(np.median(a[rows[0]:rows[1]], axis=0) > OBJECT_THRESHOLD)[0]
+    obj = object_cols(a, rows)
     lo, hi = max(ov0, obj.min() + 20 if obj.size else ov0), min(ov1, obj.max() - 20 if obj.size else ov1)
     if hi - lo < MIN_OVERLAP_PX:
         raise ValueError(f"only {max(0, hi - lo)} px of shared object between neighbours")
@@ -234,7 +253,7 @@ def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, o
     grays = [cv2.cvtColor(im, cv2.COLOR_BGR2GRAY) for im in images]
     h, w = grays[0].shape
     mid = len(frames) // 2
-    rows = object_rows(grays[mid])
+    rows = object_rows(grays, col["ruler_top"])
 
     offsets, seams = [(0.0, 0.0)], []
     for i in range(len(frames) - 1):
@@ -254,6 +273,10 @@ def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, o
                       "coarse_px": [round(cdx, 1), round(cdy, 1)], "coarse_response": round(response, 3),
                       "score": round(score, 4), f"px_per_{unit}": round(dx / d_pos, 2)})
     px_per_unit = float(np.median([abs(s[f"px_per_{unit}"]) for s in seams]))
+    if offsets[-1][0] < offsets[0][0]:
+        # The object moves the other way through the frame (e.g. the metric tape reads right to
+        # left): lay the frames out in canvas order. Offsets are absolute, so they stay valid.
+        images, offsets, frames = images[::-1], offsets[::-1], frames[::-1]
 
     # Strips: each frame's centre column +/- halfway to its neighbours; the outer strips
     # reach `end` (run units) past the first and last centres.
@@ -294,7 +317,7 @@ def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, o
     g = cv2.cvtColor(canvas, cv2.COLOR_BGR2GRAY)
     r0 = int(rows[0] + offsets[mid][1] - top)
     r1 = int(rows[1] + offsets[mid][1] - top)
-    obj_cols = np.where(np.median(g[r0:r1], axis=0) > OBJECT_THRESHOLD)[0]
+    obj_cols = object_cols(g, (r0, r1))
     m_px = int(margin * px_per_unit)
     y0, y1 = max(0, r0 - m_px), min(height, r1 + m_px)
     if obj_cols.size:
