@@ -27,6 +27,16 @@ How it works
   finds the shift whatever the lens or interval; template matching on the object then
   refines it (x and y) to sub-pixel.
 - The object is found as the bright area against the black velvet.
+- Gain matching: a polished object reflects the lights differently from each camera
+  position, so neighbouring frames can show the same steel a few percent brighter or darker,
+  which shows as bands at every seam. At each seam the two frames' brightness ratio is
+  measured row by row; each strip's gain ramps from its left seam to its right so both sides
+  meet halfway. The report lists each seam's brightness_step_stops. --no-gain-match turns it off.
+- Levelling and crop: the object is the bright connected area in the registration band (a
+  ruler or gray card beside it is separate). The result is rotated so the object's centre line
+  is horizontal (the slider is rarely exactly parallel to it; level_angle_deg in the report;
+  --no-level turns it off), then cropped to the object plus --margin, pulled in so the margin
+  holds no other object. uncovered_px counts crop pixels no frame covered (should be 0).
 - Stitch one object at a time. Objects at different heights are magnified
   differently (on 2026-10-25: box top ~529 px/in, gray card on the bed ~513 px/in),
   and a seam over mostly background matches poorly; such seams are listed in the
@@ -52,6 +62,9 @@ COARSE_SCALE = 4              # downsampling for the coarse shift
 SEARCH_PX = 60                # refine search window around the coarse shift, each way (full resolution)
 MIN_OVERLAP_PX = 300          # least shared object width two neighbours need to be registered
 WEAK_SEAM_SCORE = 0.6         # below this the match is unreliable (e.g. mostly background between objects)
+GAIN_WINDOW_PX = 200         # half-width of the window around each seam where brightness is compared
+GAIN_SIGMA_ROWS = 25          # vertical smoothing of the per-row gain at each seam
+GAIN_LIMIT = 0.5              # largest gain correction allowed at a seam, in stops
 OBJECT_COL_SHARE = 0.10       # a column shows the object if this share of the object rows is brighter than OBJECT_THRESHOLD
 
 
@@ -211,6 +224,101 @@ def refine_shift(a, b, coarse, rows):
 
 # --- Stitching --------------------------------------------------------------
 
+def warp_cols(im, ox, oy, left, top, c0, c1, height):
+    """Canvas columns c0..c1 of a frame placed at offset (ox, oy)."""
+    m = np.float32([[1, 0, ox - left - c0], [0, 1, oy - top]])
+    return cv2.warpAffine(im, m, (c1 - c0, height), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
+                          borderValue=(0, 0, 0))
+
+
+def smooth_rows(num, den, sigma):
+    k = cv2.getGaussianKernel(int(sigma * 6) | 1, sigma).ravel()
+    n = np.convolve(num, k, "same")
+    d = np.convolve(den, k, "same")
+    return np.where(d > 1e-3, n / np.maximum(d, 1e-6), 0.0)
+
+
+def seam_log_gain(a, b):
+    """Per-row log2 brightness ratio b/a over the object pixels both crops show.
+
+    A shiny object reflects the lights differently from each camera position, so the same
+    point can be brighter in one frame than its neighbour; this measures by how much."""
+    ga = cv2.cvtColor(a, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    gb = cv2.cvtColor(b, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    ok = (ga > 2 * OBJECT_THRESHOLD) & (gb > 2 * OBJECT_THRESHOLD) & (ga < 250) & (gb < 250)
+    lr = np.where(ok, np.log2(np.maximum(gb, 1) / np.maximum(ga, 1)), 0)
+    num, den = lr.sum(axis=1), ok.sum(axis=1).astype(np.float64)
+    row = smooth_rows(num, den, GAIN_SIGMA_ROWS)
+    # Rows with little object (edges, background) fall back to the seam's overall ratio.
+    overall = float(np.median(lr[ok])) if ok.any() else 0.0
+    conf = smooth_rows(den, np.ones_like(den), GAIN_SIGMA_ROWS) / max(1, a.shape[1])
+    w = np.clip(conf / 0.3, 0, 1)
+    return np.clip(w * row + (1 - w) * overall, -GAIN_LIMIT, GAIN_LIMIT), overall
+
+
+def main_object_mask(gray, band):
+    """Mask of the bright connected area overlapping `band` the most (None if nothing)."""
+    s = 8
+    m = (gray > 2 * OBJECT_THRESHOLD).astype(np.uint8) * 255
+    small = (cv2.resize(m, None, fx=1 / s, fy=1 / s, interpolation=cv2.INTER_AREA) > 127).astype(np.uint8)
+    small = cv2.morphologyEx(small, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    n, lab = cv2.connectedComponents(small)
+    if n < 2:
+        return None
+    band_s = cv2.resize(band, (small.shape[1], small.shape[0]), interpolation=cv2.INTER_NEAREST)
+    overlap = np.bincount(lab[band_s > 0].ravel(), minlength=n)
+    overlap[0] = 0
+    k = int(np.argmax(overlap))
+    if overlap[k] == 0:
+        return None
+    big = cv2.resize((lab == k).astype(np.uint8), (gray.shape[1], gray.shape[0]), interpolation=cv2.INTER_NEAREST)
+    return big & (gray > 2 * OBJECT_THRESHOLD).astype(np.uint8)
+
+
+def clear_margins(gray, obj, y0, y1, x0, x1, top, bottom, gap=12, min_area=400):
+    """Pull the crop's top and bottom in so the margin holds no other object (a gray card or a
+    ruler next to the object), only background. Small specks (lint) don't count."""
+    other = ((gray > 2 * OBJECT_THRESHOLD) & (obj == 0)).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(other[y0:y1, x0:x1])
+    for k in range(1, n):
+        if st[k, cv2.CC_STAT_AREA] < min_area:
+            continue
+        ky0 = y0 + st[k, cv2.CC_STAT_TOP]
+        ky1 = ky0 + st[k, cv2.CC_STAT_HEIGHT]
+        if ky1 <= top:                                  # above the object
+            y0 = max(y0, min(top, ky1 + gap))
+        elif ky0 > bottom:                              # below it
+            y1 = min(y1, max(bottom + 1, ky0 - gap))
+    return y0, y1
+
+
+def level_angle(mask):
+    """Degrees to rotate (counter-clockwise) so the object's centre line is horizontal."""
+    xs, ys = [], []
+    for x in range(0, mask.shape[1], 25):
+        col = np.where(mask[:, x] > 0)[0]
+        if col.size > 20:
+            xs.append(x); ys.append((col.min() + col.max()) / 2)
+    if len(xs) < 10:
+        return 0.0
+    slope = np.polyfit(xs, ys, 1)[0]
+    return float(np.degrees(np.arctan(slope)))
+
+
+def rotate_all(canvas, covered, obj, angle):
+    """Rotate canvas and masks by `angle` degrees, growing the canvas so nothing is cut."""
+    h, w = covered.shape
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
+    c, s_ = abs(M[0, 0]), abs(M[0, 1])
+    nw, nh = int(np.ceil(w * c + h * s_)), int(np.ceil(w * s_ + h * c))
+    M[0, 2] += nw / 2 - w / 2
+    M[1, 2] += nh / 2 - h / 2
+    rc = cv2.warpAffine(canvas, M, (nw, nh), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_CONSTANT)
+    rv = cv2.warpAffine(covered, M, (nw, nh), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT)
+    ro = cv2.warpAffine(obj, M, (nw, nh), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT)
+    return rc, rv, ro, M
+
+
 def seam_montage(image, seam_xs, half=200):
     crops = []
     for x in seam_xs:
@@ -222,7 +330,8 @@ def seam_montage(image, seam_xs, half=200):
     return np.hstack(crops) if crops else None
 
 
-def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, out=None):
+def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, out=None, match_gain=True,
+           level=True):
     info = run_info(log_path)
     unit = info["unit"]
     col = UNITS[unit]
@@ -276,7 +385,7 @@ def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, o
     if offsets[-1][0] < offsets[0][0]:
         # The object moves the other way through the frame (e.g. the metric tape reads right to
         # left): lay the frames out in canvas order. Offsets are absolute, so they stay valid.
-        images, offsets, frames = images[::-1], offsets[::-1], frames[::-1]
+        images, offsets, frames, seams = images[::-1], offsets[::-1], frames[::-1], seams[::-1]
 
     # Strips: each frame's centre column +/- halfway to its neighbours; the outer strips
     # reach `end` (run units) past the first and last centres.
@@ -290,8 +399,29 @@ def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, o
     top = int(np.floor(min_oy))
     height = h + int(np.ceil(max_oy - min_oy)) + 1
     acc = np.zeros((height, width, 3), np.float32)
-    wsum = np.zeros((1, width, 1), np.float32)
+    wsum = np.zeros((height, width, 1), np.float32)     # per pixel: frames don't all cover every row
     xs = np.arange(width, dtype=np.float32) + left
+
+    # Gain matching: at each seam, meet halfway between the two frames' brightness, row by row;
+    # across each strip the gain ramps from its left seam's value to its right seam's.
+    n = len(images)
+    seam_gain = []
+    for j in range(n - 1):
+        sx = int(round(bounds[j + 1] - left))
+        c0, c1 = max(0, sx - GAIN_WINDOW_PX), min(width, sx + GAIN_WINDOW_PX)
+        a = warp_cols(images[j], *offsets[j], left, top, c0, c1, height)
+        b = warp_cols(images[j + 1], *offsets[j + 1], left, top, c0, c1, height)
+        lg, overall = seam_log_gain(a, b) if match_gain else (np.zeros(height), 0.0)
+        seam_gain.append(lg)
+        seams[j]["brightness_step_stops"] = round(overall, 3)
+    zero = np.zeros(height)
+    gains_l = [-(seam_gain[i - 1] / 2) if i > 0 else None for i in range(n)]
+    gains_r = [seam_gain[i] / 2 if i < n - 1 else None for i in range(n)]
+    for i in range(n):
+        if gains_l[i] is None:
+            gains_l[i] = gains_r[i] if gains_r[i] is not None else zero
+        if gains_r[i] is None:
+            gains_r[i] = gains_l[i]
 
     for i, (im, (ox, oy)) in enumerate(zip(images, offsets)):
         lo, hi = bounds[i], bounds[i + 1]
@@ -308,24 +438,46 @@ def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, o
         c0, c1 = cols.min(), cols.max() + 1
         m = np.float32([[1, 0, ox - left - c0], [0, 1, oy - top]])
         piece = cv2.warpAffine(im, m, (c1 - c0, height), flags=cv2.INTER_LANCZOS4,
+                               borderMode=cv2.BORDER_CONSTANT).astype(np.float32)
+        t = np.clip((xs[c0:c1] - lo) / max(1e-6, hi - lo), 0, 1)
+        log_gain = (1 - t)[None, :] * gains_l[i][:, None] + t[None, :] * gains_r[i][:, None]
+        piece *= np.exp2(log_gain)[..., None].astype(np.float32)
+        cover = cv2.warpAffine(np.ones((h, w), np.float32), m, (c1 - c0, height), flags=cv2.INTER_NEAREST,
                                borderMode=cv2.BORDER_CONSTANT)
-        acc[:, c0:c1] += piece.astype(np.float32) * weight[None, c0:c1, None]
-        wsum[:, c0:c1] += weight[None, c0:c1, None]
+        wpx = (cover * weight[None, c0:c1])[..., None]
+        acc[:, c0:c1] += piece * wpx
+        wsum[:, c0:c1] += wpx
     canvas = np.clip(acc / np.maximum(wsum, 1e-6), 0, 255).astype(np.uint8)
+    covered = (wsum[..., 0] > 1e-3).astype(np.uint8)
+    del acc, wsum
 
-    # Crop to the object plus a margin (or to the strips, if no object stands out).
+    # The object: the bright connected area that best fills the registration band of each strip
+    # (so a ruler or a gray card beside it doesn't count).
     g = cv2.cvtColor(canvas, cv2.COLOR_BGR2GRAY)
-    r0 = int(rows[0] + offsets[mid][1] - top)
-    r1 = int(rows[1] + offsets[mid][1] - top)
-    obj_cols = object_cols(g, (r0, r1))
+    band = np.zeros_like(covered)
+    for i, (_, oy) in enumerate(offsets):
+        bx0, bx1 = int(max(0, bounds[i] - left)), int(min(width, bounds[i + 1] - left))
+        band[int(max(0, rows[0] + oy - top)):int(rows[1] + oy - top), bx0:bx1] = 1
+    obj = main_object_mask(g, band)
     m_px = int(margin * px_per_unit)
-    y0, y1 = max(0, r0 - m_px), min(height, r1 + m_px)
-    if obj_cols.size:
-        x0, x1 = max(0, obj_cols.min() - m_px), min(width, obj_cols.max() + 1 + m_px)
+    angle = 0.0
+    seam_pts = [(b - left, height / 2) for b in bounds[1:-1]]
+    if obj is not None and level:
+        # Level the object: its centre line (nakago to tip, for a sword) becomes horizontal.
+        angle = level_angle(obj)
+        canvas, covered, obj, M = rotate_all(canvas, covered, obj, angle)
+        seam_pts = [tuple(M @ np.array([x, y, 1.0])) for x, y in seam_pts]
+    if obj is not None:
+        ys, xs_ = np.where(obj > 0)
+        y0, y1 = max(0, ys.min() - m_px), min(canvas.shape[0], ys.max() + 1 + m_px)
+        x0, x1 = max(0, xs_.min() - m_px), min(canvas.shape[1], xs_.max() + 1 + m_px)
+        y0, y1 = clear_margins(cv2.cvtColor(canvas, cv2.COLOR_BGR2GRAY), obj, y0, y1, x0, x1, ys.min(), ys.max())
     else:
+        y0, y1 = 0, height
         x0, x1 = int(bounds[0] - left), int(bounds[-1] - left)
     result = canvas[y0:y1, x0:x1]
-    seam_xs = [b - left - x0 for b in bounds[1:-1]]
+    uncovered = int((covered[y0:y1, x0:x1] == 0).sum())
+    seam_xs = [x - x0 for x, _ in seam_pts]
 
     cv2.imwrite(out + ".tif", result)
     cv2.imwrite(out + "_preview.jpg", cv2.resize(result, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA),
@@ -347,6 +499,8 @@ def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, o
         f"object_px_per_{unit}": round(px_per_unit, 2),
         f"drift_px_per_{unit}_y": round(float(np.median([s["dy_px"] / s["dx_px"] for s in seams])) * px_per_unit, 2),
         "object_rows_in_frame": [int(rows[0]), int(rows[1])],
+        "level_angle_deg": round(float(angle), 3),
+        "uncovered_px": uncovered,
         "size_px": [int(result.shape[1]), int(result.shape[0])],
         f"size_{unit}": [round(result.shape[1] / px_per_unit, 2), round(result.shape[0] / px_per_unit, 2)],
         "seam_x_px": [round(x, 1) for x in seam_xs],
@@ -372,8 +526,12 @@ def main():
     p.add_argument("--blend", type=float)
     p.add_argument("--margin", type=float)
     p.add_argument("--out")
+    p.add_argument("--no-gain-match", dest="match_gain", action="store_false",
+                   help="don't even out brightness steps between neighbouring frames")
+    p.add_argument("--no-level", dest="level", action="store_false",
+                   help="don't rotate the result so the object's centre line is horizontal")
     a = p.parse_args()
-    report = stitch(a.log, a.first, a.last, a.end, a.blend, a.margin, a.out)
+    report = stitch(a.log, a.first, a.last, a.end, a.blend, a.margin, a.out, a.match_gain, a.level)
     print(json.dumps(report, indent=2))
 
 

@@ -82,6 +82,9 @@ the object doesn't reach into both frames: tell the user, and suggest a narrower
   unreliable; name it (shots and positions) and suggest leaving that end out of the range.
 - `dx_px` should be nearly the same for every full-interval step (the last step can be
   shorter); one that differs by more than about 2% suggests a bad match.
+- `brightness_step_stops` per seam is the brightness difference the gain matching evened
+  out (polished steel reflects differently from each camera position). A few hundredths of a
+  stop is normal; more than about 0.3 suggests the lights or exposure changed between frames.
 - Open `..._preview.jpg` and `..._seams.jpg` with Read and look: the object's edges and
   texture should run straight through the middle of each seam crop, with no doubling or
   step.
