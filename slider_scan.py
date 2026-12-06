@@ -45,7 +45,11 @@ import slider_goto
 # fixed relative to the rail's ends.
 CAL_RIGHT_END_CM = -0.145
 TAPE_OFFSET_CM = 20.469 - (slider_goto.RIGHT_END_CM - CAL_RIGHT_END_CM)
-GRAY_CARD_TAPE_CM = None    # tape reading at the gray card's centre, once it's placed; None = no gray card shot
+# Other things on the bed, as tape readings (cm). Both lie beside the blade, so they
+# appear in the scan's frames too.
+GRAY_CARD_TAPE_CM = (30.0, 40.0)   # gray card, for white balance; None if not on the bed
+HABAKI_TAPE_CM = (54.0, 60.0)      # the habaki, lying beside the blade
+FRAME_HALF_WIDTH_CM = 15.0         # a frame shows ~30 cm of tape
 DEFAULT_START, DEFAULT_STOP, DEFAULT_INTERVAL = 22.0, 97.0, 5.0   # current sword: tape 18-97 cm; 18 is in the 22 cm frame
 SETTLE_S = 1.0              # let vibration die down before each capture
 RUN_ROOT = r"c:\images"     # run folders go here, next to the camera's own output
@@ -61,8 +65,14 @@ def tape_for_slide(slide_cm):
     return slide_cm + TAPE_OFFSET_CM
 
 
-def is_gray_card(tape_cm):
-    return GRAY_CARD_TAPE_CM is not None and abs(tape_cm - GRAY_CARD_TAPE_CM) < 1e-6
+def gray_card_stop(stops):
+    """The stop nearest the gray card's centre, if the whole card is in that frame; else None."""
+    if GRAY_CARD_TAPE_CM is None or not stops:
+        return None
+    lo, hi = GRAY_CARD_TAPE_CM
+    best = min(stops, key=lambda s: abs(s - (lo + hi) / 2))
+    in_frame = best - FRAME_HALF_WIDTH_CM <= lo and hi <= best + FRAME_HALF_WIDTH_CM
+    return best if in_frame else None
 
 
 def plan_stops(start, stop, interval):
@@ -94,6 +104,7 @@ def main():
     last = float(sys.argv[2]) if len(sys.argv) > 2 else DEFAULT_STOP
     step = float(sys.argv[3]) if len(sys.argv) > 3 else DEFAULT_INTERVAL
     stops = plan_stops(first, last, step)
+    gray_stop = gray_card_stop(stops)
     for tape in stops:
         cm = slide_for_tape(tape)
         if not (slider_goto.RIGHT_END_CM + slider_goto.MARGIN_CM <= cm
@@ -119,7 +130,7 @@ def main():
                 camera_file = nikon.capture()
                 nef = move_into_run(camera_file, os.path.join(out_dir, f"{shot}.nef"))
                 jpg = nikon.preview(nef, os.path.join(out_dir, f"{shot}.jpg"))
-                note = "gray card reference" if is_gray_card(tape) else ""
+                note = "gray card reference" if tape == gray_stop else ""
                 log.writerow([shot, tape, f"{slide_for_tape(tape):.3f}", f"{actual:.3f}",
                               f"{tape_for_slide(actual):.3f}", nef, jpg,
                               os.path.basename(camera_file), note])

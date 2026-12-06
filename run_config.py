@@ -78,7 +78,7 @@ def plan(start, stop, interval):
         "stops_slide_cm": [round(slider_scan.slide_for_tape(s), 3) for s in stops],
         "reachable_tape_cm": [round(reach[0], 2), round(reach[1], 2)],
         "outside_travel": outside,
-        "includes_gray_card": any(slider_scan.is_gray_card(s) for s in stops),
+        "gray_card_stop": slider_scan.gray_card_stop(stops),
         "estimated_minutes": round(len(stops) * SECONDS_PER_SHOT / 60 + 0.5, 1),
     }
 

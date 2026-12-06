@@ -135,7 +135,7 @@ Open Claude Code in this folder and say **"Create a run"**. The `create-run` ski
 
 1. Clear the rail path. Check the gray card and object are where you expect on the tape.
 2. Lock the camera: **manual focus, aperture, shutter speed, ISO and white balance**
-   (match the lights: 5700K with the GVM tubes at 5700K). Anything left on auto changes from frame to frame; see "Exposure and
+   (match the lights: 5600K, the GVM tubes' setting). Anything left on auto changes from frame to frame; see "Exposure and
    white balance" in HOW_IT_WORKS.md.
 3. Run:
 
@@ -175,8 +175,10 @@ c:\images\
 - **Where the details are**: `scan_log.csv` maps each shot number to its tape position
   (`target_tape_cm`, `actual_tape_cm`), slider position (`target_slide_cm`,
   `actual_slide_cm`), the camera's original file name (`camera_file`, e.g. `0045.nef`) and
-  notes. The shot centred on the gray card (`GRAY_CARD_TAPE_CM` in `slider_scan.py`, once
-  set) is marked `gray card reference` in the `note` column. Runs before 2026-12-05 logged
+  notes. The gray card lies beside the blade at tape 30–40 cm (`GRAY_CARD_TAPE_CM` in
+  `slider_scan.py`; the habaki is at 54–60 cm, `HABAKI_TAPE_CM`). The stop nearest the
+  card's centre whose frame holds the whole card is marked `gray card reference` in the
+  `note` column (tape 37 cm in the default scan). Runs before 2026-12-05 logged
   ruler inches instead (`target_inch`, `actual_inch`, `target_cm`, `actual_cm`).
 - **How it's done**: the Nikon MCP server cannot choose where it saves (its tools take no
   arguments), so the camera still writes `c:\images\NNNN.nef`. Right after each capture,

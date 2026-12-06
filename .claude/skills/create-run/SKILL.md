@@ -117,7 +117,7 @@ python run_config.py plan <start> <stop> <interval>
 ```
 
 It prints JSON with `ok`, `shots`, `stops_tape_cm`, `stops_slide_cm`, `reachable_tape_cm`,
-`outside_travel`, `includes_gray_card` and `estimated_minutes`.
+`outside_travel`, `gray_card_stop` and `estimated_minutes`.
 
 - If `ok` is false, tell the user which stops are outside the slider's reach
   (`reachable_tape_cm`) and go back to step 4.
@@ -130,7 +130,8 @@ The edelkrone safety rules require describing the motion and getting an explicit
 before anything moves. In one short message, state: the first stop and its `slide_cm`
 (the slider first travels there at 30% speed), the number of shots and the tape stops (cm),
 the interval, that each step runs at 10% speed with a 1 s settle, whether the gray card
-(`GRAY_CARD_TAPE_CM` in `slider_scan.py`, unset until the card is placed) is one of the stops, the estimated time, where the run folder will be
+(tape 30–40 cm, `GRAY_CARD_TAPE_CM` in `slider_scan.py`) is in one of the frames
+(`gray_card_stop`: the stop nearest its centre, or null if no frame holds the whole card), the estimated time, where the run folder will be
 (`c:\images\yyyy-mm-ddThh-mm-ss\`, see docs/INSTRUCTIONS.md, "Run folders and file
 naming"), and that Ctrl+C in the terminal tab or the slider's stop button stops it.
 Ask with AskUserQuestion: "Is the rail path clear? Start the run?" with options
