@@ -1,3 +1,4 @@
 edelkrone>=0.1.1
 numpy>=2.0
 opencv-python-headless>=4.8
+rawpy>=0.19
