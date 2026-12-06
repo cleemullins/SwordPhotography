@@ -7,6 +7,8 @@ Positions are `device.status.pose.slide_cm` as reported by the edelkrone SDK (0.
 |---|---|---|---|
 | Far right (end of rail) | **-0.708** | 2026-10-25 | Driven to the end with the Xbox controller, then read while stopped |
 | Far left (end of rail) | **89.613** | 2026-10-25 | Driven to the end with the Xbox controller, then read while stopped |
+| Far right (end of rail) | **-0.145** | 2026-12-05 | After a power cycle; driven to the end at 10% by script until it stopped |
+| Far left (end of rail) | **90.175** | 2026-12-05 | Same; travel 90.320 cm (unchanged), both ends shifted +0.563 cm |
 
 Total travel: **90.321 cm** (89.613 − (−0.708)). Centre of travel: **44.453 cm**.
 

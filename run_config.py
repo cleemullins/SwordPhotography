@@ -2,12 +2,12 @@
 
     python run_config.py show
         JSON: whether the token is stored (never the token itself) and the
-        saved defaults for start, stop and interval.
+        saved defaults for start, stop and interval (tape cm).
     python run_config.py set-token
         Reads the token from stdin and stores it in the user environment
         variable NIKON_MCP_TOKEN, which nikon.py reads when it needs it.
     python run_config.py plan START STOP INTERVAL
-        Checks a run against the slider's travel and prints its stops as JSON.
+        Checks a run (tape cm) against the slider's travel and prints its stops as JSON.
     python run_config.py save START STOP INTERVAL
         Remembers these answers as the defaults for the next run.
     python run_config.py slider-status
@@ -54,28 +54,31 @@ def set_user_env(name, value):
 
 
 def load_defaults():
+    """The last run's answers; ignored if they were saved before scans moved to tape cm."""
     try:
         with open(DEFAULTS_PATH) as f:
-            return json.load(f)
+            saved = json.load(f)
     except FileNotFoundError:
         return {}
+    return saved if saved.get("unit") == "tape_cm" else {}
 
 
 def plan(start, stop, interval):
     stops = slider_scan.plan_stops(start, stop, interval)
     low = slider_goto.RIGHT_END_CM + slider_goto.MARGIN_CM
     high = slider_goto.LEFT_END_CM - slider_goto.MARGIN_CM
-    reach = (slider_scan.inch_for_cm(high), slider_scan.inch_for_cm(low))
-    outside = [s for s in stops if not low <= slider_scan.cm_for_inch(s) <= high]
+    reach = (slider_scan.tape_for_slide(low), slider_scan.tape_for_slide(high))
+    outside = [s for s in stops if not low <= slider_scan.slide_for_tape(s) <= high]
     return {
         "ok": not outside,
+        "unit": "tape_cm",
         "start": start, "stop": stop, "interval": interval,
         "shots": len(stops),
-        "stops_inch": stops,
-        "stops_cm": [round(slider_scan.cm_for_inch(s), 3) for s in stops],
-        "reachable_inch": [round(reach[0], 2), round(reach[1], 2)],
+        "stops_tape_cm": stops,
+        "stops_slide_cm": [round(slider_scan.slide_for_tape(s), 3) for s in stops],
+        "reachable_tape_cm": [round(reach[0], 2), round(reach[1], 2)],
         "outside_travel": outside,
-        "includes_gray_card": slider_scan.GRAY_CARD_INCH in stops,
+        "includes_gray_card": any(slider_scan.is_gray_card(s) for s in stops),
         "estimated_minutes": round(len(stops) * SECONDS_PER_SHOT / 60 + 0.5, 1),
     }
 
@@ -97,7 +100,7 @@ def main():
             print(json.dumps(plan(start, stop, interval)))
         else:
             with open(DEFAULTS_PATH, "w") as f:
-                json.dump({"start": start, "stop": stop, "interval": interval}, f, indent=2)
+                json.dump({"unit": "tape_cm", "start": start, "stop": stop, "interval": interval}, f, indent=2)
             print(f"saved defaults to {DEFAULTS_PATH}")
     elif command == "slider-status":
         import edelkrone
@@ -128,7 +131,7 @@ def main():
             "travel_cm": round(left - right, 3),
             "travel_change_cm": round((left - right) - previous_travel, 3),
             "right_end_moved_cm": round(right - slider_goto.RIGHT_END_CM, 3),
-            "ruler_offset_cm": round(right - slider_goto.MEASURED_RIGHT_END_CM, 3),
+            "tape_offset_change_cm": round(right - slider_scan.CAL_RIGHT_END_CM, 3),
         }))
     else:
         print(__doc__)

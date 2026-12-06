@@ -115,7 +115,7 @@ These images are built from each frame's embedded JPEG preview and regenerated w
 | [`.claude/skills/stitch-run`](.claude/skills/stitch-run/SKILL.md) | Claude Code skill: say **"Stitch a run"** and it picks the run (newest by default), asks the range and blend, stitches, checks the seams and reports |
 | [`stitch.py`](stitch.py) | Stitches a run's centre strips into one image, using the run's own interval; registers frames on the object itself |
 | [`run_config.py`](run_config.py) | Helper for the skill: stores the token, remembers answers, checks a plan, reads slider status, stores rail ends |
-| [`slider_scan.py`](slider_scan.py) | The scan: moves to each ruler position, settles, captures, files the shot into the run folder, logs |
+| [`slider_scan.py`](slider_scan.py) | The scan: moves to each tape position (cm), settles, captures, files the shot into the run folder, logs |
 | [`slider_goto.py`](slider_goto.py) | Moves the slider to a `slide_cm` position (e.g. the centre) |
 | [`xbox_slider.py`](xbox_slider.py) | Drive the slider by hand with an Xbox controller's left stick |
 | [`nikon.py`](nikon.py) | Nikon MCP client (`capture`) and NEF preview-JPEG extractor (`preview`) |
@@ -137,10 +137,10 @@ Or by hand:
 ```powershell
 pip install -r requirements.txt
 '<token from the Nikon MCP server>' | python run_config.py set-token   # once
-python slider_scan.py 16 35 2    # 16" to 35", one shot every 2"
+python slider_scan.py 22 97 5    # tape 22 cm to 97 cm, one shot every 5 cm
 ```
 
-Read [docs/INSTRUCTIONS.md](docs/INSTRUCTIONS.md) first: the ruler calibration in
+Read [docs/INSTRUCTIONS.md](docs/INSTRUCTIONS.md) first: the tape calibration in
 `slider_scan.py` is only valid for the rig as it was set up, and the slider must be
 checked after a power cycle.
 
@@ -154,7 +154,8 @@ checked after a power cycle.
   (see [Run folders and file naming](docs/INSTRUCTIONS.md#run-folders-and-file-naming))
 - Xbox Wireless Controller (Xbox One S, Bluetooth, PID `02E0`)
 - Lighting: two **GVM BD45R** lights
-- Black velvet bed, a SAVAGE aluminum ruler along the bottom edge, a gray card
+- Black velvet bed, a metric Class 1 tape measure along the bottom edge (scan positions
+  are tape cm; the 2026-10-25 run used a SAVAGE inch ruler), a gray card
 - Windows 11, Python 3.15, edelkrone SDK 0.1.1
 
 ## Safety

@@ -1,13 +1,21 @@
-"""Overlapping photo scan along the ruler: one Nikon capture per inch.
+"""Overlapping photo scan along the metric tape: one Nikon capture per stop.
 
-Calibrated 2026-10-25 from two photos: the ruler mark at the image centre was
-21.0" at slide_cm 44.475 and 20.0" at slide_cm 47.058. Higher slide_cm moves
-the centre toward lower ruler numbers, 2.54 cm per inch.
+Positions are readings on the metric tape measure (Class 1, 1 mm ticks) that
+runs along the bed, in cm. Calibrated 2026-12-05 from two photos, with the
+rail's right end at slide_cm -0.145: the tape at the image centre read
+64.97 cm at slide_cm 44.490 and 69.894 cm at slide_cm 49.436. Higher slide_cm
+moves the centre toward higher tape numbers, 1 cm per cm (the two photos agree
+to 0.2 mm). At this camera height a frame shows about 30 cm of tape
+(about 20 px per mm).
 
-    python slider_scan.py              scan 16" to 35", every 1"
-    python slider_scan.py 20 25        scan 20" to 25"
-    python slider_scan.py 16 35 2      scan 16" to 35", every 2" (the last stop is always included)
-    python slider_scan.py 35 16 1.5    any start, stop and interval in inches, either direction
+    python slider_scan.py              scan 22 cm to 97 cm, every 5 cm
+    python slider_scan.py 30 60        scan 30 cm to 60 cm, every 5 cm
+    python slider_scan.py 18 97 2.5    every 2.5 cm (the last stop is always included)
+    python slider_scan.py 97 18 2      any start, stop and interval in tape cm, either direction
+
+The frame centre can reach tape readings from about 21.3 cm to 109.7 cm (the
+rail's travel minus 1 cm at each end). A stop outside that is refused; an
+object end just outside it is still in frame, since a frame spans ~30 cm.
 
 Every position is an absolute target (not a step from the last one), so
 errors do not add up.
@@ -31,28 +39,34 @@ import edelkrone
 import nikon
 import slider_goto
 
-# slide_cm where the image centre read REF_INCH, when the right end read
-# slider_goto.MEASURED_RIGHT_END_CM. If the slider's zero has moved since (a new
-# right end in slider_calibration.json), shift by the same amount: the ruler is
+# Tape reading at the image centre = slide_cm + TAPE_OFFSET_CM, measured when the
+# rail's right end read CAL_RIGHT_END_CM. If the slider's zero has moved since (a
+# new right end in slider_calibration.json), shift by the same amount: the tape is
 # fixed relative to the rail's ends.
-REF_CM = 47.058 + (slider_goto.RIGHT_END_CM - slider_goto.MEASURED_RIGHT_END_CM)
-REF_INCH = 20.0
-CM_PER_INCH = 2.54          # higher slide_cm = lower ruler reading
-GRAY_CARD_INCH = 32         # the gray card spans 30" to 34"; this shot is centred on it
+CAL_RIGHT_END_CM = -0.145
+TAPE_OFFSET_CM = 20.469 - (slider_goto.RIGHT_END_CM - CAL_RIGHT_END_CM)
+GRAY_CARD_TAPE_CM = None    # tape reading at the gray card's centre, once it's placed; None = no gray card shot
+DEFAULT_START, DEFAULT_STOP, DEFAULT_INTERVAL = 22.0, 97.0, 5.0   # current sword: tape 18-97 cm; 18 is in the 22 cm frame
 SETTLE_S = 1.0              # let vibration die down before each capture
 RUN_ROOT = r"c:\images"     # run folders go here, next to the camera's own output
 
 
-def cm_for_inch(inch):
-    return REF_CM - (inch - REF_INCH) * CM_PER_INCH
+def slide_for_tape(tape_cm):
+    """slide_cm that puts this tape reading at the image centre."""
+    return tape_cm - TAPE_OFFSET_CM
 
 
-def inch_for_cm(cm):
-    return REF_INCH - (cm - REF_CM) / CM_PER_INCH
+def tape_for_slide(slide_cm):
+    """Tape reading at the image centre for this slide_cm."""
+    return slide_cm + TAPE_OFFSET_CM
+
+
+def is_gray_card(tape_cm):
+    return GRAY_CARD_TAPE_CM is not None and abs(tape_cm - GRAY_CARD_TAPE_CM) < 1e-6
 
 
 def plan_stops(start, stop, interval):
-    """Ruler positions from start to stop, every interval inches; stop is always included."""
+    """Tape positions from start to stop, every interval cm; stop is always included."""
     if interval <= 0:
         raise ValueError("interval must be more than 0")
     direction = 1 if stop >= start else -1
@@ -76,15 +90,15 @@ def move_into_run(src, dst, attempts=20):
 
 
 def main():
-    first = float(sys.argv[1]) if len(sys.argv) > 1 else 16
-    last = float(sys.argv[2]) if len(sys.argv) > 2 else 35
-    step = float(sys.argv[3]) if len(sys.argv) > 3 else 1
+    first = float(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_START
+    last = float(sys.argv[2]) if len(sys.argv) > 2 else DEFAULT_STOP
+    step = float(sys.argv[3]) if len(sys.argv) > 3 else DEFAULT_INTERVAL
     stops = plan_stops(first, last, step)
-    for inch in stops:
-        cm = cm_for_inch(inch)
+    for tape in stops:
+        cm = slide_for_tape(tape)
         if not (slider_goto.RIGHT_END_CM + slider_goto.MARGIN_CM <= cm
                 <= slider_goto.LEFT_END_CM - slider_goto.MARGIN_CM):
-            raise SystemExit(f'{inch:g}" needs slide_cm {cm:.2f}, outside the recorded travel')
+            raise SystemExit(f"tape {tape:g} cm needs slide_cm {cm:.2f}, outside the recorded travel")
     out_dir = os.path.join(RUN_ROOT, datetime.now().strftime("%Y-%m-%dT%H-%M-%S"))
     os.makedirs(out_dir)
     log_path = os.path.join(out_dir, "scan_log.csv")
@@ -95,23 +109,23 @@ def main():
             raise SystemExit("slider is not idle; not moving it")
         with open(log_path, "w", newline="") as f:
             log = csv.writer(f)
-            log.writerow(["shot", "target_inch", "target_cm", "actual_cm", "actual_inch",
+            log.writerow(["shot", "target_tape_cm", "target_slide_cm", "actual_slide_cm", "actual_tape_cm",
                           "nef", "preview", "camera_file", "note"])
-            for shot, inch in enumerate(stops):
-                print(f'\n--- shot {shot} ({shot + 1}/{len(stops)}): {inch:g}"')
-                slider_goto.goto(device, cm_for_inch(inch))
+            for shot, tape in enumerate(stops):
+                print(f"\n--- shot {shot} ({shot + 1}/{len(stops)}): tape {tape:g} cm")
+                slider_goto.goto(device, slide_for_tape(tape))
                 time.sleep(SETTLE_S)
                 actual = device.status.pose.slide_cm
                 camera_file = nikon.capture()
                 nef = move_into_run(camera_file, os.path.join(out_dir, f"{shot}.nef"))
                 jpg = nikon.preview(nef, os.path.join(out_dir, f"{shot}.jpg"))
-                note = "gray card reference" if inch == GRAY_CARD_INCH else ""
-                log.writerow([shot, inch, f"{cm_for_inch(inch):.3f}", f"{actual:.3f}",
-                              f"{inch_for_cm(actual):.3f}", nef, jpg,
+                note = "gray card reference" if is_gray_card(tape) else ""
+                log.writerow([shot, tape, f"{slide_for_tape(tape):.3f}", f"{actual:.3f}",
+                              f"{tape_for_slide(actual):.3f}", nef, jpg,
                               os.path.basename(camera_file), note])
                 f.flush()
-                print(f'shot {shot}: {nef} (was {os.path.basename(camera_file)}) '
-                      f'at {actual:.3f} cm ({inch_for_cm(actual):.2f}")')
+                print(f"shot {shot}: {nef} (was {os.path.basename(camera_file)}) "
+                      f"at slide {actual:.3f} cm, tape {tape_for_slide(actual):.2f} cm")
     finally:
         device.move.stop()
         device.disconnect()

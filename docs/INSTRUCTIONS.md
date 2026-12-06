@@ -45,7 +45,9 @@ How to set up the rig and reproduce a scan. Commands are PowerShell, run from th
 
 5. **After a power cycle**, the slider reports `is_calibrated: false` and its `slide_cm`
    scale may have moved. Drive to the far right end (see 3) and check it reads about
-   **-0.7 cm**. If it doesn't, re-measure the ends and redo the ruler calibration (step 4).
+   **-0.15 cm** (measured 2026-12-05). If it doesn't, re-measure the ends
+   (`run_config.py set-ends`); the scan shifts its tape positions by the same amount. Redo
+   the tape calibration (step 4) only if the camera or tape moved.
 
 ## 3. Manual positioning with the Xbox controller
 
@@ -70,13 +72,15 @@ python slider_goto.py          # centre of travel, 44.453 cm
 python slider_goto.py 20.5     # any slide_cm inside the travel
 ```
 
-## 4. Ruler calibration
+## 4. Tape calibration
 
-`slider_scan.py` converts ruler inches to `slide_cm` with two constants, `REF_CM` and
-`REF_INCH`. Redo them whenever the camera, ruler or slider is moved, or the slider's
-scale has shifted after a power cycle.
+Scan positions are readings on the **metric tape measure** (Class 1, 1 mm ticks) along the
+bed, in cm. `slider_scan.py` converts them to `slide_cm` with `TAPE_OFFSET_CM` (tape reading
+at the image centre minus `slide_cm`), measured when the rail's right end read
+`CAL_RIGHT_END_CM`. Redo it whenever the camera or tape is moved. A shifted slider zero
+(after a power cycle) is handled by re-measuring the rail ends instead.
 
-1. Move the slider so the ruler is near the image centre, e.g. `python slider_goto.py 44.5`.
+1. Move the slider to near the middle of the rail, e.g. `python slider_goto.py 44.6`.
 2. Take a picture and extract a preview:
 
    ```powershell
@@ -84,19 +88,22 @@ scale has shifted after a power cycle.
    python nikon.py preview $nef
    ```
 
-3. Open the `_preview.jpg` and read the ruler value at the **horizontal centre** of the
-   image. Note the slider position (`slide_cm`, printed by `slider_goto.py`).
-4. Move exactly 2.54 cm toward higher `slide_cm` (`python slider_goto.py <cm + 2.54>`),
-   capture again and read the centre again. It should be **1.0" lower**. If the change is
-   not 1", or goes the other way, adjust `CM_PER_INCH` or its sign in `slider_scan.py`.
-5. Put the second reading into `slider_scan.py`: `REF_CM` = its `slide_cm`,
-   `REF_INCH` = its ruler value.
+3. Open the `_preview.jpg` and read the tape at the **horizontal centre** of the image
+   (x = 3024 in a 6048 px frame) to 0.1 mm. Note the slider position (`slide_cm`, printed by
+   `slider_goto.py`). The tape is upside down in the frame and its numbers increase to the
+   left; a crop of the centre with a line drawn at x = 3024 makes reading it easy.
+4. Move about 5 cm toward higher `slide_cm`, capture and read the centre again. The reading
+   should rise by the same amount as `slide_cm` (1 cm per cm).
+5. Set `TAPE_OFFSET_CM` = the mean of (tape − `slide_cm`) over both photos, and
+   `CAL_RIGHT_END_CM` = the right end in `slider_calibration.json` at the time.
 
-The 2026-10-25 calibration: centre read **21.0" at 44.475 cm** and **20.0" at 47.058 cm**,
-so `REF_CM = 47.058`, `REF_INCH = 20.0`, `CM_PER_INCH = 2.54`.
+The 2026-12-05 calibration (right end at -0.145 cm): centre read **64.970 cm at slide_cm
+44.490** and **69.894 cm at slide_cm 49.436**; offsets 20.480 and 20.458, so
+`TAPE_OFFSET_CM = 20.469`. The frame centre can reach tape ~21.3–109.6 cm.
 
-Reading the ruler: in a 6048 px wide frame at this camera height, inch marks are about
-505 px apart (about 167 px in a 2000 px wide preview), so a frame spans about 12".
+Reading the tape: in a 6048 px wide frame at this camera height, mm ticks are about
+20.1 px apart, so a frame spans about 30 cm. (Before 2026-12-05 the scan used a SAVAGE inch
+ruler; old run logs are in inches, and `stitch.py` still reads them.)
 
 ## 5. Running a scan
 
@@ -126,24 +133,24 @@ Open Claude Code in this folder and say **"Create a run"**. The `create-run` ski
 
 ### By hand
 
-1. Clear the rail path. Check the gray card and object are where you expect on the ruler.
+1. Clear the rail path. Check the gray card and object are where you expect on the tape.
 2. Lock the camera: **manual focus, aperture, shutter speed, ISO and white balance**
-   (5600K was used). Anything left on auto changes from frame to frame; see "Exposure and
+   (match the lights: 5700K with the GVM tubes at 5700K). Anything left on auto changes from frame to frame; see "Exposure and
    white balance" in HOW_IT_WORKS.md.
 3. Run:
 
    ```powershell
-   python slider_scan.py              # 16" to 35", every 1" (20 shots)
-   python slider_scan.py 16 35 2      # every 2" (11 shots; the last stop is always included)
-   python slider_scan.py 18 30        # any inch range
+   python slider_scan.py              # tape 22 to 97 cm, every 5 cm (16 shots)
+   python slider_scan.py 22 97 2.5    # every 2.5 cm (31 shots; the last stop is always included)
+   python slider_scan.py 30 60        # any tape range in cm
    ```
 
    The scan moves to the first stop at 30% speed, then steps at 10% speed, waits 1 s to
-   settle, captures, moves the file into the run folder, and logs. 20 shots take about
+   settle, captures, moves the file into the run folder, and logs. 16 shots take about
    2–3 minutes.
 4. Results: one run folder, see "Run folders and file naming" below.
-5. Check a few previews: the ruler value at the image centre should match `target_inch`
-   in the log.
+5. Check a few previews: the tape reading at the image centre should match
+   `target_tape_cm` in the log.
 
 ### Run folders and file naming
 
@@ -165,10 +172,12 @@ c:\images\
   Windows does not allow `:` in file or folder names. Names sort in time order.
 - **File names**: `0`, `1`, `2`, ... in shot order, starting at 0, with no padding and no
   inch or label in the name. `N.nef` is the raw file, `N.jpg` its preview.
-- **Where the details are**: `scan_log.csv` maps each shot number to its ruler position
-  (`target_inch`, `actual_inch`), slider position (`target_cm`, `actual_cm`), the camera's
-  original file name (`camera_file`, e.g. `0045.nef`) and notes. The shot centred on the
-  gray card (32") is marked `gray card reference` in the `note` column.
+- **Where the details are**: `scan_log.csv` maps each shot number to its tape position
+  (`target_tape_cm`, `actual_tape_cm`), slider position (`target_slide_cm`,
+  `actual_slide_cm`), the camera's original file name (`camera_file`, e.g. `0045.nef`) and
+  notes. The shot centred on the gray card (`GRAY_CARD_TAPE_CM` in `slider_scan.py`, once
+  set) is marked `gray card reference` in the `note` column. Runs before 2026-12-05 logged
+  ruler inches instead (`target_inch`, `actual_inch`, `target_cm`, `actual_cm`).
 - **How it's done**: the Nikon MCP server cannot choose where it saves (its tools take no
   arguments), so the camera still writes `c:\images\NNNN.nef`. Right after each capture,
   `slider_scan.py` moves that file into the run folder and renames it. The run folder must
@@ -186,12 +195,14 @@ Say **"Stitch a run"** in Claude Code (the `stitch-run` skill), or by hand:
 ```powershell
 python stitch.py runs                                   # runs found, newest first
 python stitch.py info <run>\scan_log.csv                # frames, interval, range
-python stitch.py <run>\scan_log.csv --from 16 --to 28   # stitch the box top
+python stitch.py <run>\scan_log.csv --from 22 --to 97 --end 5   # the sword (tape 18-97 cm)
 ```
 
 - **Strip width follows the run.** The interval is read from the log; each frame's strip
-  runs halfway to its neighbours, so a 2" run uses ±1" around each frame centre and a
-  ½" run ±¼". The narrower the interval, the closer to the lens centre every strip is,
+  runs halfway to its neighbours, so a 5 cm run uses ±2.5 cm around each frame centre and a
+  1 cm run ±0.5 cm. Positions are in the run's own unit (tape cm; inches for old runs).
+  `--end` sets how far the outer strips reach past the first and last frame centres:
+  the sword's tip at tape 18 cm needs `--end 5` when the first stop is 22 cm. The narrower the interval, the closer to the lens centre every strip is,
   which gives the most even exposure and least distortion.
 - **Placement comes from the images.** Neighbouring frames are matched on the object
   itself (coarse phase correlation, then sub-pixel template matching), so it works for

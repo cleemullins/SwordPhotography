@@ -4,18 +4,20 @@
     python stitch.py info RUN_LOG            what a run contains: frames, interval, range (JSON)
     python stitch.py RUN_LOG [options]       stitch it
 
-Options (all optional; defaults come from the run itself):
-    --from INCH --to INCH   ruler range of frame centres to use (default: the whole run)
-    --end INCH              how far the outer strips reach past the first/last frame centre
+Options (all optional; defaults come from the run itself). Positions and lengths are in
+the run's own unit: tape cm for runs logged with target_tape_cm, ruler inches for older
+runs logged with target_inch.
+    --from X --to X         range of frame centres to use (default: the whole run)
+    --end X                 how far the outer strips reach past the first/last frame centre
                             (default: half the interval)
-    --blend INCH            cross-fade width at each seam (default: 1/4" or a quarter of the
-                            interval, whichever is smaller)
-    --margin INCH           space kept around the object when cropping (default 0.25)
+    --blend X               cross-fade width at each seam (default: 1/4" (0.635 cm) or a
+                            quarter of the interval, whichever is smaller)
+    --margin X              space kept around the object when cropping (default 1/4" = 0.635 cm)
     --out PATH              output path without extension (default: next to the log,
-                            stitched_<from>-<to>in)
+                            stitched_<from>-<to>cm or ..in)
 
 How it works
-- The interval between shots is read from the log (target_inch). Each frame
+- The interval between shots is read from the log (target_tape_cm, or target_inch). Each frame
   contributes the strip around its own centre column, and neighbouring strips meet
   halfway between the two frame centres, so the strip width always equals the
   interval: no gaps, and the narrowest strips the run allows.
@@ -54,6 +56,17 @@ WEAK_SEAM_SCORE = 0.6         # below this the match is unreliable (e.g. mostly 
 
 # --- Runs -------------------------------------------------------------------
 
+# Log columns and length of 1/4" for each unit a run can be logged in.
+UNITS = {
+    "cm": {"target": "target_tape_cm", "actual": "actual_tape_cm", "suffix": "cm", "quarter_inch": 0.635},
+    "inch": {"target": "target_inch", "actual": "actual_inch", "suffix": "in", "quarter_inch": 0.25},
+}
+
+
+def log_unit(rows):
+    return "cm" if rows and "target_tape_cm" in rows[0] else "inch"
+
+
 def read_log(log_path):
     with open(log_path, newline="") as f:
         return list(csv.DictReader(f))
@@ -70,8 +83,10 @@ def preview_path(log_path, row):
 
 def run_info(log_path):
     rows = read_log(log_path)
-    targets = [float(r["target_inch"]) for r in rows]
-    actual = [float(r["actual_inch"]) for r in rows]
+    unit = log_unit(rows)
+    col = UNITS[unit]
+    targets = [float(r[col["target"]]) for r in rows]
+    actual = [float(r[col["actual"]]) for r in rows]
     steps = [abs(b - a) for a, b in zip(targets, targets[1:])]
     interval = float(np.median(steps)) if steps else None
     # The last step can be shorter (the stop is always included); anything else is irregular.
@@ -81,10 +96,11 @@ def run_info(log_path):
         "log": os.path.abspath(log_path),
         "run": os.path.basename(os.path.dirname(os.path.abspath(log_path))),
         "shots": len(rows),
-        "interval_inch": interval,
+        "unit": unit,
+        f"interval_{unit}": interval,
         "irregular_steps": irregular,
-        "range_inch": [min(targets), max(targets)] if targets else None,
-        "frames": [{"shot": r["shot"], "target_inch": t, "actual_inch": a, "note": r.get("note", "")}
+        f"range_{unit}": [min(targets), max(targets)] if targets else None,
+        "frames": [{"shot": r["shot"], f"target_{unit}": t, f"actual_{unit}": a, "note": r.get("note", "")}
                    for r, t, a in zip(rows, targets, actual)],
         "missing_previews": missing,
         "stitched": sorted(os.path.basename(p) for p in
@@ -100,7 +116,8 @@ def list_runs():
     runs = []
     for log in logs:
         info = run_info(log)
-        runs.append({k: info[k] for k in ("run", "log", "shots", "interval_inch", "range_inch", "stitched")})
+        u = info["unit"]
+        runs.append({k: info[k] for k in ("run", "log", "shots", "unit", f"interval_{u}", f"range_{u}", "stitched")})
     return runs
 
 
@@ -186,28 +203,32 @@ def seam_montage(image, seam_xs, half=200):
     return np.hstack(crops) if crops else None
 
 
-def stitch(log_path, first=None, last=None, end=None, blend=None, margin=0.25, out=None):
+def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, out=None):
     info = run_info(log_path)
-    interval = info["interval_inch"]
+    unit = info["unit"]
+    col = UNITS[unit]
+    sfx = col["suffix"]
+    interval = info[f"interval_{unit}"]
     if not interval:
         raise SystemExit("the run has fewer than two shots")
-    first = info["range_inch"][0] if first is None else first
-    last = info["range_inch"][1] if last is None else last
+    first = info[f"range_{unit}"][0] if first is None else first
+    last = info[f"range_{unit}"][1] if last is None else last
     end = interval / 2 if end is None else end
-    blend = min(0.25, interval / 4) if blend is None else blend
+    blend = min(col["quarter_inch"], interval / 4) if blend is None else blend
+    margin = col["quarter_inch"] if margin is None else margin
 
-    rows_log = [r for r in read_log(log_path) if first - 1e-6 <= float(r["target_inch"]) <= last + 1e-6]
-    rows_log.sort(key=lambda r: float(r["target_inch"]))
+    rows_log = [r for r in read_log(log_path) if first - 1e-6 <= float(r[col["target"]]) <= last + 1e-6]
+    rows_log.sort(key=lambda r: float(r[col["target"]]))
     if len(rows_log) < 2:
-        raise SystemExit(f"need at least two frames between {first:g}\" and {last:g}\"")
+        raise SystemExit(f"need at least two frames between {first:g} and {last:g} {sfx}")
     frames = []
     for r in rows_log:
         path = preview_path(log_path, r)
         if not path:
             raise SystemExit(f"preview for shot {r['shot']} not found: {r['preview']}")
-        frames.append({"shot": r["shot"], "inch": float(r["actual_inch"]), "target": float(r["target_inch"]),
+        frames.append({"shot": r["shot"], "pos": float(r[col["actual"]]), "target": float(r[col["target"]]),
                        "path": path})
-    out = out or os.path.join(os.path.dirname(os.path.abspath(log_path)), f"stitched_{first:g}-{last:g}in")
+    out = out or os.path.join(os.path.dirname(os.path.abspath(log_path)), f"stitched_{first:g}-{last:g}{sfx}")
 
     images = [cv2.imread(fr["path"], cv2.IMREAD_COLOR) for fr in frames]
     grays = [cv2.cvtColor(im, cv2.COLOR_BGR2GRAY) for im in images]
@@ -217,29 +238,29 @@ def stitch(log_path, first=None, last=None, end=None, blend=None, margin=0.25, o
 
     offsets, seams = [(0.0, 0.0)], []
     for i in range(len(frames) - 1):
-        d_inch = frames[i + 1]["inch"] - frames[i]["inch"]
+        d_pos = frames[i + 1]["pos"] - frames[i]["pos"]
         cdx, cdy, response = coarse_shift(grays[i], grays[i + 1], rows)
         try:
             dx, dy, score = refine_shift(grays[i], grays[i + 1], (cdx, cdy), rows)
         except ValueError as e:
             raise SystemExit(f'cannot register shots {frames[i]["shot"]} and {frames[i + 1]["shot"]} '
-                             f'({frames[i]["target"]:g}" and {frames[i + 1]["target"]:g}"): {e}. '
+                             f'({frames[i]["target"]:g} and {frames[i + 1]["target"]:g} {sfx}): {e}. '
                              "The interval may be too wide for the frame, or the object doesn't reach "
                              "into both frames: narrow the range with --from/--to.")
         offsets.append((offsets[-1][0] + dx, offsets[-1][1] + dy))
         seams.append({"shots": [frames[i]["shot"], frames[i + 1]["shot"]],
-                      "inches": [frames[i]["inch"], frames[i + 1]["inch"]],
+                      f"positions_{unit}": [frames[i]["pos"], frames[i + 1]["pos"]],
                       "dx_px": round(dx, 2), "dy_px": round(dy, 2),
                       "coarse_px": [round(cdx, 1), round(cdy, 1)], "coarse_response": round(response, 3),
-                      "score": round(score, 4), "px_per_inch": round(dx / d_inch, 2)})
-    px_per_inch = float(np.median([abs(s["px_per_inch"]) for s in seams]))
+                      "score": round(score, 4), f"px_per_{unit}": round(dx / d_pos, 2)})
+    px_per_unit = float(np.median([abs(s[f"px_per_{unit}"]) for s in seams]))
 
     # Strips: each frame's centre column +/- halfway to its neighbours; the outer strips
-    # reach `end` inches past the first and last centres.
+    # reach `end` (run units) past the first and last centres.
     centres = [w / 2 + ox for ox, _ in offsets]
-    end_px = end * px_per_inch
+    end_px = end * px_per_unit
     bounds = [centres[0] - end_px] + [(a + b) / 2 for a, b in zip(centres, centres[1:])] + [centres[-1] + end_px]
-    blend_px = blend * px_per_inch
+    blend_px = blend * px_per_unit
     min_oy, max_oy = min(o[1] for o in offsets), max(o[1] for o in offsets)
     left = int(np.floor(bounds[0] - blend_px))
     width = int(np.ceil(bounds[-1] + blend_px)) - left
@@ -274,7 +295,7 @@ def stitch(log_path, first=None, last=None, end=None, blend=None, margin=0.25, o
     r0 = int(rows[0] + offsets[mid][1] - top)
     r1 = int(rows[1] + offsets[mid][1] - top)
     obj_cols = np.where(np.median(g[r0:r1], axis=0) > OBJECT_THRESHOLD)[0]
-    m_px = int(margin * px_per_inch)
+    m_px = int(margin * px_per_unit)
     y0, y1 = max(0, r0 - m_px), min(height, r1 + m_px)
     if obj_cols.size:
         x0, x1 = max(0, obj_cols.min() - m_px), min(width, obj_cols.max() + 1 + m_px)
@@ -291,19 +312,20 @@ def stitch(log_path, first=None, last=None, end=None, blend=None, margin=0.25, o
         cv2.imwrite(out + "_seams.jpg", montage, [cv2.IMWRITE_JPEG_QUALITY, 92])
     report = {
         "log": os.path.abspath(log_path),
-        "interval_inch": interval, "from_inch": first, "to_inch": last,
-        "end_inch": end, "blend_inch": blend, "margin_inch": margin,
-        "frames": [{"shot": fr["shot"], "target_inch": fr["target"], "actual_inch": fr["inch"],
+        "unit": unit,
+        f"interval_{unit}": interval, f"from_{unit}": first, f"to_{unit}": last,
+        f"end_{unit}": end, f"blend_{unit}": blend, f"margin_{unit}": margin,
+        "frames": [{"shot": fr["shot"], f"target_{unit}": fr["target"], f"actual_{unit}": fr["pos"],
                     "offset_px": [round(o[0], 2), round(o[1], 2)]} for fr, o in zip(frames, offsets)],
         "seams": seams,
         "worst_seam_score": min(s["score"] for s in seams),
-        "weak_seams": [{"shots": s["shots"], "inches": s["inches"], "score": s["score"]}
+        "weak_seams": [{"shots": s["shots"], f"positions_{unit}": s[f"positions_{unit}"], "score": s["score"]}
                        for s in seams if s["score"] < WEAK_SEAM_SCORE],
-        "object_px_per_inch": round(px_per_inch, 2),
-        "drift_px_per_inch_y": round(float(np.median([s["dy_px"] / s["dx_px"] for s in seams])) * px_per_inch, 2),
+        f"object_px_per_{unit}": round(px_per_unit, 2),
+        f"drift_px_per_{unit}_y": round(float(np.median([s["dy_px"] / s["dx_px"] for s in seams])) * px_per_unit, 2),
         "object_rows_in_frame": [int(rows[0]), int(rows[1])],
         "size_px": [int(result.shape[1]), int(result.shape[0])],
-        "size_inch": [round(result.shape[1] / px_per_inch, 2), round(result.shape[0] / px_per_inch, 2)],
+        f"size_{unit}": [round(result.shape[1] / px_per_unit, 2), round(result.shape[0] / px_per_unit, 2)],
         "seam_x_px": [round(x, 1) for x in seam_xs],
         "outputs": [out + ".tif", out + "_preview.jpg", out + "_seams.jpg"],
     }
@@ -325,7 +347,7 @@ def main():
     p.add_argument("--to", dest="last", type=float)
     p.add_argument("--end", type=float)
     p.add_argument("--blend", type=float)
-    p.add_argument("--margin", type=float, default=0.25)
+    p.add_argument("--margin", type=float)
     p.add_argument("--out")
     a = p.parse_args()
     report = stitch(a.log, a.first, a.last, a.end, a.blend, a.margin, a.out)

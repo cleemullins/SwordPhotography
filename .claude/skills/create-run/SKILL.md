@@ -1,6 +1,6 @@
 ---
 name: create-run
-description: Sets up and starts a photo scan run on the SwordPhotography rig (edelkrone slider + Nikon MCP camera). Asks for the Nikon MCP API key if it isn't stored yet, on the first run checks the slider's calibration (driving to both rail ends with the Xbox controller if needed), then asks the ruler start, stop and shot interval in inches with the last run's answers as defaults, confirms and runs slider_scan.py.
+description: Sets up and starts a photo scan run on the SwordPhotography rig (edelkrone slider + Nikon MCP camera). Asks for the Nikon MCP API key if it isn't stored yet, on the first run checks the slider's calibration (driving to both rail ends with the Xbox controller if needed), then asks the start, stop and shot interval in tape cm (metric tape along the bed) with the last run's answers as defaults, confirms and runs slider_scan.py.
 when_to_use: Use when the user says "Create a run", "create a run", "new run", "start a run", "set up a run" or "do another scan".
 ---
 
@@ -81,12 +81,12 @@ It connects (nothing moves) and prints JSON with `is_calibrated`, `slide_cm`,
      ```
 
      It prints `travel_cm`, `travel_change_cm`, `right_end_moved_cm` and
-     `ruler_offset_cm`. Tell the user the travel and how far the ends moved.
+     `tape_offset_change_cm`. Tell the user the travel and how far the ends moved.
      - The rail's travel should stay about 90.32 cm. If `travel_change_cm` is more than
        about 0.5 cm either way, say the reading looks off and offer to redo the ends.
-     - If the right end moved (e.g. after a power cycle), the scan shifts its ruler
-       positions by `ruler_offset_cm` automatically. This assumes the camera and ruler
-       haven't moved; if they have, the ruler calibration must be redone
+     - If the right end moved (e.g. after a power cycle), the scan shifts its tape
+       positions by `tape_offset_change_cm` automatically. This assumes the camera and tape
+       haven't moved; if they have, the tape calibration must be redone
        (docs/INSTRUCTIONS.md, step 4) before scanning.
 
   If the user cancels, stop the controller program and don't start a run.
@@ -96,16 +96,18 @@ It connects (nothing moves) and prints JSON with `is_calibrated`, `slide_cm`,
 Ask all three in **one** AskUserQuestion call, three questions, each with
 `multiSelect: false`:
 
-1. **Start** ("Where on the ruler should the run start, in inches?", header `Start`)
-2. **Stop** ("Where on the ruler should the run stop, in inches?", header `Stop`)
-3. **Interval** ("How far should the slider move between shots, in inches?", header `Interval`)
+1. **Start** ("Where on the tape should the run start, in cm?", header `Start`)
+2. **Stop** ("Where on the tape should the run stop, in cm?", header `Stop`)
+3. **Interval** ("How far should the slider move between shots, in cm?", header `Interval`)
 
 For each question:
 - If there's a saved default, make it the first option, labelled e.g.
-  `16" (last run) (Recommended)`.
-- Add one or two other sensible options (start/stop: 16" and 35", the full box and gray
-  card; interval: 1" and 2"), without duplicating the default.
-- The user can always pick "Other" and type any number. Accept inches with or without
+  `22 cm (last run) (Recommended)`.
+- Add one or two other sensible options (start/stop: the script's defaults, 22 cm and 97 cm,
+  for the current sword at tape 18–97 cm; interval: 2.5 cm and 5 cm), without duplicating
+  the default. The frame centre can only reach tape ~21.3–109.6 cm (`reachable_tape_cm`);
+  an object end just outside that is still in the frame, which spans ~30 cm.
+- The user can always pick "Other" and type any number. Accept cm with or without
   `"`, and fractions like 1.5.
 
 ## 5. Check the plan
@@ -114,21 +116,21 @@ For each question:
 python run_config.py plan <start> <stop> <interval>
 ```
 
-It prints JSON with `ok`, `shots`, `stops_inch`, `stops_cm`, `reachable_inch`,
+It prints JSON with `ok`, `shots`, `stops_tape_cm`, `stops_slide_cm`, `reachable_tape_cm`,
 `outside_travel`, `includes_gray_card` and `estimated_minutes`.
 
 - If `ok` is false, tell the user which stops are outside the slider's reach
-  (`reachable_inch`) and go back to step 4.
-- The frame is about 12" wide, so an interval over about 10" leaves gaps between shots:
+  (`reachable_tape_cm`) and go back to step 4.
+- The frame is about 30 cm wide, so an interval over about 25 cm leaves gaps between shots:
   warn the user and ask again if so.
 
 ## 6. Confirm the motion, then save and run
 
 The edelkrone safety rules require describing the motion and getting an explicit go-ahead
 before anything moves. In one short message, state: the first stop and its `slide_cm`
-(the slider first travels there at 30% speed), the number of shots and the inch stops,
+(the slider first travels there at 30% speed), the number of shots and the tape stops (cm),
 the interval, that each step runs at 10% speed with a 1 s settle, whether the gray card
-(32") is one of the stops, the estimated time, where the run folder will be
+(`GRAY_CARD_TAPE_CM` in `slider_scan.py`, unset until the card is placed) is one of the stops, the estimated time, where the run folder will be
 (`c:\images\yyyy-mm-ddThh-mm-ss\`, see docs/INSTRUCTIONS.md, "Run folders and file
 naming"), and that Ctrl+C in the terminal tab or the slider's stop button stops it.
 Ask with AskUserQuestion: "Is the rail path clear? Start the run?" with options
@@ -156,7 +158,7 @@ On `Change something`, go back to step 4 with the new answers as defaults.
 The scan prints `run folder: ...` first. Wait for it to finish without polling in a
 tight loop (for example, a background command that waits until `scan_log.csv` in that
 folder has one row per shot). Then report: the run folder, the number of shots, the
-largest gap between `target_inch` and `actual_inch` in `scan_log.csv`, and which shot
+largest gap between `target_tape_cm` and `actual_tape_cm` in `scan_log.csv`, and which shot
 number is the gray card reference (the `note` column). If the scan stopped early, show
 the last lines of the terminal tab and say what failed.
 
