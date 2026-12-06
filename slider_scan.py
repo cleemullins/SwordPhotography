@@ -47,7 +47,7 @@ CAL_RIGHT_END_CM = -0.145
 TAPE_OFFSET_CM = 20.469 - (slider_goto.RIGHT_END_CM - CAL_RIGHT_END_CM)
 # Other things on the bed, as tape readings (cm). Both lie beside the blade, so they
 # appear in the scan's frames too.
-GRAY_CARD_TAPE_CM = (30.0, 40.0)   # gray card, for white balance; None if not on the bed
+GRAY_CARD_TAPE_CM = (55.5, 64.5)   # gray card, for white balance; None if not on the bed
 HABAKI_TAPE_CM = (54.0, 60.0)      # the habaki, lying beside the blade
 FRAME_HALF_WIDTH_CM = 15.0         # a frame shows ~30 cm of tape
 DEFAULT_START, DEFAULT_STOP, DEFAULT_INTERVAL = 22.0, 97.0, 5.0   # current sword: tape 18-97 cm; 18 is in the 22 cm frame

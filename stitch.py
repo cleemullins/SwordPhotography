@@ -42,7 +42,14 @@ How it works
   and a seam over mostly background matches poorly; such seams are listed in the
   report as weak_seams (score below WEAK_SEAM_SCORE).
 
-Writes OUT.tif (full resolution), OUT_preview.jpg (quarter size), OUT_seams.jpg
+- Cutout: OUT_cutout.png is the same crop with the background made transparent (RGBA). The outline
+  goes on the strongest edge between surely-steel and surely-velvet pixels (a watershed on log
+  brightness), so a dark mune face stays whole and the glow around a bright tip stays out. Holes
+  that show velvet (a nakago's mekugi-ana) stay transparent and are counted in
+  cutout_see_through_holes; the outline is smoothed and anti-aliased, and edge pixels take the
+  steel's colour, so there's no dark fringe on a light background. --no-cutout skips it.
+
+Writes OUT_cutout.png, OUT.tif (full resolution), OUT_preview.jpg (quarter size), OUT_seams.jpg
 (400 px full-resolution crops centred on each seam) and OUT_report.json.
 """
 import argparse
@@ -65,7 +72,15 @@ WEAK_SEAM_SCORE = 0.6         # below this the match is unreliable (e.g. mostly 
 GAIN_WINDOW_PX = 200         # half-width of the window around each seam where brightness is compared
 GAIN_SIGMA_ROWS = 25          # vertical smoothing of the per-row gain at each seam
 GAIN_LIMIT = 0.5              # largest gain correction allowed at a seam, in stops
-OBJECT_COL_SHARE = 0.10       # a column shows the object if this share of the object rows is brighter than OBJECT_THRESHOLD
+CUTOUT_LOOSE_THRESHOLD = 22   # cutout: pixels well clear of anything above this are velvet (velvet ~5-20, darkest steel ~30-50)
+CUTOUT_SURE_STEP = 20         # cutout seeds: this far above the local velvet is surely object...
+CUTOUT_SEED_SHARE = 0.35      # ...and at least this share of the brightest steel within CUTOUT_REACH_PX
+CUTOUT_REACH_PX = 8
+CUTOUT_VELVET_STEP = 6        # ...and less than this above it surely velvet; the outline goes on the strongest edge between
+CUTOUT_FIBRE_PX = 2           # velvet fibres up to ~2x this wide that touch the outline are dropped from the cutout
+CUTOUT_SMOOTH_PX = 2.0        # outline smoothing (Gaussian sigma): removes pixel-scale bumps, keeps the shape
+CUTOUT_SPECK_PX = 50         # holes smaller than this are always filled (dark specks on the steel)
+OBJECT_COL_SHARE = 0.10      # a column shows the object if this share of the object rows is brighter than OBJECT_THRESHOLD
 
 
 # --- Runs -------------------------------------------------------------------
@@ -319,6 +334,86 @@ def rotate_all(canvas, covered, obj, angle):
     return rc, rv, ro, M
 
 
+def cutout(image, obj):
+    """The object over a transparent background, as BGRA, plus the number of see-through holes
+    left transparent (None if there's no object).
+
+    The outline is put on the strongest edge between surely-object and surely-velvet pixels
+    (a watershed on log brightness). No single brightness level separates them: next to the bright
+    kissaki the velvet glows at 20-45, as bright as a dark mune face elsewhere (30-50, on velvet at
+    10-20). But the real outline is always the sharpest step, a mune face dropping to velvet or a
+    glow ramp rising into steel; on log brightness a dark-to-black step counts as much as a
+    bright-to-dark one. Seeds: object = more than CUTOUT_SURE_STEP above the local velvet and at
+    least CUTOUT_SEED_SHARE of the brightest steel nearby (the piece holding most of `obj`, the
+    stitch's object); velvet = less than CUTOUT_VELVET_STEP above
+    it. Holes are filled when they are dark steel and left transparent when they show velvet (a
+    nakago's mekugi-ana). The outline is then smoothed (bumps of a few pixels are noise, not the
+    blade's shape) and alpha is that smooth outline anti-aliased: geometry, not brightness, so dark
+    steel stays fully opaque. Edge pixels take the colour of the steel just inside, so no dark
+    fringe shows on a light background.
+    """
+    if obj is None or not obj.any():
+        return None, 0
+    img = image.astype(np.float32)
+    g = cv2.GaussianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32), (0, 0), 1.2)
+    ell = lambda r: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+
+    # Local velvet level, from pixels that can only be velvet.
+    loose = g > CUTOUT_LOOSE_THRESHOLD
+    velvet = cv2.dilate(loose.astype(np.uint8), ell(8)) == 0
+    den = cv2.GaussianBlur(velvet.astype(np.float32), (0, 0), 25)
+    bg = cv2.GaussianBlur(g * velvet, (0, 0), 25) / np.maximum(den, 1e-4)
+    bg = np.where(den > 1e-3, bg, float(np.median(g[velvet])) if velvet.any() else 10.0)
+
+    # Seeds.
+    # A glow ramp next to bright steel can be far above the velvet too, but it is dim compared with
+    # that steel; a wide dark mune face is its own brightest neighbour, so it still qualifies.
+    near_max = cv2.dilate(g, ell(CUTOUT_REACH_PX))
+    sure = (g > bg + CUTOUT_SURE_STEP) & (g > CUTOUT_SEED_SHARE * near_max)
+    sure = cv2.morphologyEx(sure.astype(np.uint8), cv2.MORPH_OPEN, ell(CUTOUT_FIBRE_PX))
+    n, lab = cv2.connectedComponents(sure, connectivity=8)
+    hits = np.bincount(lab[obj > 0].ravel(), minlength=n)
+    hits[0] = 0
+    if hits.max() == 0:
+        return None, 0
+    main = lab == int(np.argmax(hits))
+    markers = np.zeros(g.shape, np.int32)
+    markers[(g < bg + CUTOUT_VELVET_STEP) | ((lab > 0) & ~main)] = 1     # velvet, and other objects
+    markers[main] = 2
+    # Watershed on log brightness: OpenCV floods by colour difference between neighbours.
+    lg = np.log(g + 5.0)
+    lg = ((lg - lg.min()) / max(float(lg.max() - lg.min()), 1e-6) * 255).astype(np.uint8)
+    cv2.watershed(cv2.merge([lg, lg, lg]), markers)
+    m = (markers == 2).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, ell(1))                    # the watershed's 1 px boundary line
+
+    # Holes: label the background; any part not touching the border is a hole.
+    n, lab, st, _ = cv2.connectedComponentsWithStats(1 - m, connectivity=4)
+    mean = np.bincount(lab.ravel(), weights=g.ravel().astype(np.float64), minlength=n) / np.maximum(st[:, cv2.CC_STAT_AREA], 1)
+    border = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
+    fill = (mean > OBJECT_THRESHOLD) | (st[:, cv2.CC_STAT_AREA] < CUTOUT_SPECK_PX)
+    see_through = ~fill
+    fill[border] = see_through[border] = False
+    fill[0] = see_through[0] = False
+    m |= fill[lab].astype(np.uint8)
+    holes = int(see_through.sum())
+
+    # Smooth outline, then anti-alias it.
+    m = (cv2.GaussianBlur(m.astype(np.float32), (0, 0), CUTOUT_SMOOTH_PX) > 0.5).astype(np.uint8)
+    alpha = np.clip(cv2.GaussianBlur(m.astype(np.float32), (0, 0), 0.7), 0, 1)
+    alpha[alpha < 0.02] = 0
+    # Colour near the edge: the steel 2 px inside, carried outward (normalised blur).
+    inner = cv2.erode(m, ell(2)).astype(np.float32)
+    den = cv2.GaussianBlur(inner, (0, 0), 1.5)
+    F = cv2.GaussianBlur(img * inner[..., None], (0, 0), 1.5) / np.maximum(den, 1e-4)[..., None]
+    edge = (inner == 0) & (alpha > 0) & (den > 1e-3)
+    col = img.copy()
+    col[edge] = F[edge]
+    col[alpha == 0] = 0
+    out = np.dstack([np.clip(col + 0.5, 0, 255).astype(np.uint8), (alpha * 255 + 0.5).astype(np.uint8)])
+    return out, holes
+
+
 def seam_montage(image, seam_xs, half=200):
     crops = []
     for x in seam_xs:
@@ -331,7 +426,7 @@ def seam_montage(image, seam_xs, half=200):
 
 
 def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, out=None, match_gain=True,
-           level=True):
+           level=True, make_cutout=True):
     info = run_info(log_path)
     unit = info["unit"]
     col = UNITS[unit]
@@ -477,6 +572,7 @@ def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, o
         x0, x1 = int(bounds[0] - left), int(bounds[-1] - left)
     result = canvas[y0:y1, x0:x1]
     uncovered = int((covered[y0:y1, x0:x1] == 0).sum())
+    cut, holes = cutout(result, obj[y0:y1, x0:x1]) if (obj is not None and make_cutout) else (None, 0)
     seam_xs = [x - x0 for x, _ in seam_pts]
 
     cv2.imwrite(out + ".tif", result)
@@ -485,6 +581,10 @@ def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, o
     montage = seam_montage(result, [x for x in seam_xs if 0 <= x < result.shape[1]])
     if montage is not None:
         cv2.imwrite(out + "_seams.jpg", montage, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    outputs = [out + ".tif", out + "_preview.jpg", out + "_seams.jpg"]
+    if cut is not None:
+        cv2.imwrite(out + "_cutout.png", cut, [cv2.IMWRITE_PNG_COMPRESSION, 3])
+        outputs.insert(0, out + "_cutout.png")
     report = {
         "log": os.path.abspath(log_path),
         "unit": unit,
@@ -504,7 +604,8 @@ def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, o
         "size_px": [int(result.shape[1]), int(result.shape[0])],
         f"size_{unit}": [round(result.shape[1] / px_per_unit, 2), round(result.shape[0] / px_per_unit, 2)],
         "seam_x_px": [round(x, 1) for x in seam_xs],
-        "outputs": [out + ".tif", out + "_preview.jpg", out + "_seams.jpg"],
+        "cutout_see_through_holes": holes if cut is not None else None,
+        "outputs": outputs,
     }
     with open(out + "_report.json", "w") as f:
         json.dump(report, f, indent=2)
@@ -530,8 +631,11 @@ def main():
                    help="don't even out brightness steps between neighbouring frames")
     p.add_argument("--no-level", dest="level", action="store_false",
                    help="don't rotate the result so the object's centre line is horizontal")
+    p.add_argument("--no-cutout", dest="make_cutout", action="store_false",
+                   help="don't write OUT_cutout.png (the object over a transparent background)")
     a = p.parse_args()
-    report = stitch(a.log, a.first, a.last, a.end, a.blend, a.margin, a.out, a.match_gain, a.level)
+    report = stitch(a.log, a.first, a.last, a.end, a.blend, a.margin, a.out, a.match_gain, a.level,
+                    a.make_cutout)
     print(json.dumps(report, indent=2))
 
 
