@@ -114,7 +114,7 @@ These images are built from each frame's embedded JPEG preview and regenerated w
 | [`.claude/skills/create-run`](.claude/skills/create-run/SKILL.md) | Claude Code skill: say **"Create a run"** and it asks for the API key (once), checks calibration on the first run, asks start/stop/interval with last run's answers as defaults, and starts the scan |
 | [`.claude/skills/stitch-run`](.claude/skills/stitch-run/SKILL.md) | Claude Code skill: say **"Stitch a run"** and it picks the run (newest by default), asks the range and blend, stitches, checks the seams and reports |
 | [`develop.py`](develop.py) | Develops a run's NEFs with one set of settings (white balance from the gray card, one tone curve) into `dev/` and `scan_log_dev.csv`, ready to stitch |
-| [`stitch.py`](stitch.py) | Stitches a run's centre strips into one image, using the run's own interval; registers frames on the object itself; also writes a cutout on a transparent background |
+| [`stitch.py`](stitch.py) | Stitches a run's centre strips into one image, using the run's own interval; registers frames on the object itself; writes a cutout on transparency and captioned versions on black, white and transparent backgrounds |
 | [`framecheck.py`](framecheck.py) | Checks every frame of a run: exposure from EXIF, raw peak and clipping, focus sharpness |
 | [`lightcheck.py`](lightcheck.py) | Shoots one frame with chosen GVM tube levels and counts clipped photosites in the stitched strip (finds a tube reflecting into the lens) |
 | [`run_config.py`](run_config.py) | Helper for the skill: stores the token, remembers answers, checks a plan, reads slider status, stores rail ends |
@@ -140,7 +140,7 @@ Or by hand:
 ```powershell
 pip install -r requirements.txt
 '<token from the Nikon MCP server>' | python run_config.py set-token   # once
-python slider_scan.py 22 97 5    # tape 22 cm to 97 cm, one shot every 5 cm
+python slider_scan.py 23 97 2.5  # tape 23 cm to 97 cm, one shot every 2.5 cm (narrower strips: more even light)
 ```
 
 Read [docs/INSTRUCTIONS.md](docs/INSTRUCTIONS.md) first: the tape calibration in

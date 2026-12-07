@@ -5,15 +5,18 @@
 1. Exposure check: shutter/ISO of every NEF must match; raw peak and clipped share per frame.
 2. White balance from the gray card (the shot marked "gray card reference"), in linear raw.
 3. Each NEF -> linear sRGB (rawpy, fixed WB, no auto-brightness), then one global tone curve:
-   scale so the brightest raw value of the whole run maps to white, lift the mid-tones with an
-   extended-Reinhard curve on luminance (highlights roll off instead of clipping), sRGB encode.
+   scale so the brightest raw value of the whole run maps to white, lift the shadows with an
+   extended-Reinhard curve on luminance so the blade's dark steel (shinogi-ji, nakago: its 20th
+   percentile) lands at DARK_TARGET while highlights roll off instead of clipping, sRGB encode.
 4. Writes RUN_FOLDER/dev/N.png and RUN_FOLDER/scan_log_dev.csv (preview -> dev/N.png),
    and dev_report.json.
 
 Then stitch the developed frames:  python stitch.py RUN_FOLDER/scan_log_dev.csv
 
-The gray card's white balance is measured on the brightest area in the top 15 % of that frame;
-check dev_report.json's "wb_source" is "gray card" (otherwise the camera's white balance was used).
+The gray card is found as the largest even mid-grey area above the blade in that frame;
+dev_report.json records where ("gray_card") and whether it was used ("wb_source": "gray card",
+otherwise the camera's white balance was used). The blade's rows are found per frame
+(stitch.py's finder), so the framing may change between runs.
 LibRaw can't decode Nikon High Efficiency NEFs: keep RAW compression at lossless.
 """
 import csv
@@ -26,8 +29,13 @@ import cv2
 import numpy as np
 import rawpy
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from stitch import frame_object_rows, UNITS  # noqa: E402
+
 FULL = 16383 - 1008
-MID_TARGET = 0.20          # where the steel's median luminance should land (linear-light 0..1 before sRGB)
+RULER_TOP = UNITS["cm"]["ruler_top"]     # the tape lies below this share of the frame height
+DARK_TARGET = 0.18         # where the blade's dark steel (its 20th percentile: shinogi-ji, nakago) should land (linear 0..1 before sRGB)
+DARK_PCT = 20
 
 
 def exposure(nef):
@@ -39,23 +47,41 @@ def exposure(nef):
     ex = ifd(ifd(rd("I", 4)[0])[0x8769][2])
     rat = lambda t: rd("II", t[2])[0] / rd("II", t[2])[1]
     t = rat(ex[0x829a])
-    return {"shutter": f"1/{round(1 / t)}" if t < 1 else str(t), "f": rat(ex[0x829d]), "iso": rd("H", ex[0x8827][3])[0]}
+    out = {"shutter": f"1/{round(1 / t)}" if t < 1 else str(t), "f": rat(ex[0x829d]), "iso": rd("H", ex[0x8827][3])[0]}
+    if 0x920a in ex:
+        out["focal_mm"] = round(rat(ex[0x920a]), 1)
+    return out
+
+
+def blade_rows(L):
+    """Rows of the blade in a linear half-size frame (None if not found), via stitch.py's finder."""
+    g8 = (np.clip(L / max(float(np.percentile(L, 99.9)), 1e-6), 0, 1) * 255).astype(np.uint8)
+    return frame_object_rows(g8, RULER_TOP)
 
 
 def card_wb(nef):
-    """WB multipliers (R, G, B) that make the gray card neutral, from the linear camera image."""
+    """WB multipliers (R, G, B) that make the gray card neutral, from the linear camera image, and
+    where the card was found. The card is the largest even, mid-grey area above the blade."""
     with rawpy.imread(nef) as r:
         img = r.postprocess(gamma=(1, 1), no_auto_bright=True, output_bps=16, user_wb=[1, 1, 1, 1],
                             output_color=rawpy.ColorSpace.raw, half_size=True).astype(np.float32)
     g = img.mean(2)
-    top = g[: int(g.shape[0] * 0.15)]                       # the card lies above the blade, at the frame top
+    rows = blade_rows(g)
+    top = g[: rows[0]] if rows else g[: int(g.shape[0] * 0.45)]
     thr = np.percentile(top, 97) * 0.6
-    ys, xs = np.where(top > thr)
-    if len(ys) < 500:
-        return None
-    patch = img[: top.shape[0]][top > thr]
-    m = np.median(patch, axis=0)
-    return [float(m[1] / m[0]), 1.0, float(m[1] / m[2])]
+    n, lab, st, _ = cv2.connectedComponentsWithStats((top > thr).astype(np.uint8))
+    if n < 2:
+        return None, None
+    k = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+    if st[k, cv2.CC_STAT_AREA] < 500:
+        return None, None
+    sel = lab == k
+    sel = cv2.erode(sel.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0     # stay off the card's edge
+    m = np.median(img[: top.shape[0]][sel], axis=0)
+    x, y, w, h = (int(v) for v in st[k, :4])
+    where = {"rows_half": [y, y + h], "cols_half": [x, x + w], "px_half": int(sel.sum()),
+             "level_pct_of_full": round(float(m.mean()) / 65535 * 100, 2)}
+    return [float(m[1] / m[0]), 1.0, float(m[1] / m[2])], where
 
 
 def develop_linear(nef, wb, half=False):
@@ -95,33 +121,41 @@ def main():
                                  "raw_peak": p, "raw_peak_pct": round(p / FULL * 100, 1), "clipped_pct": round(c, 4)})
     report["exposure_consistent"] = len({(e["shutter"], e["f"], e["iso"]) for e in exps}) == 1
     gray = [n for r, n in zip(rows, nefs) if r.get("note") == "gray card reference"]
-    wb = card_wb(gray[0]) if gray else None
+    wb, where = card_wb(gray[0]) if gray else (None, None)
     report["wb_source"] = "gray card" if wb else "camera"
+    report["gray_card"] = {"shot": os.path.basename(gray[0]), **where} if wb else None
     if not wb:
         with rawpy.imread(nefs[0]) as r:
             cw = r.camera_whitebalance
         wb = [cw[0] / cw[1], 1.0, cw[2] / cw[1]]
     report["wb"] = wb
     # Global scale: the run's brightest developed value -> 1. Sample every frame's 99.995th percentile.
-    hi, mids, blacks = [], [], []
+    hi, mids, blacks, found = [], [], [], []
     for n in nefs:
         lin = develop_linear(n, wb, half=True)          # half size: rows/cols halved
         L = lin.mean(2)
-        hi.append(float(np.percentile(L[:1150, 1150:1875], 99.995)))   # stitched strip, above the tape
-        blade = L[650:1075]
-        mids.append(float(np.median(blade[blade > np.percentile(blade, 60)])))   # steel, not velvet
+        h, w = L.shape
+        hi.append(float(np.percentile(L[: int(h * RULER_TOP), w // 2 - 325:w // 2 + 325], 99.995)))   # stitched strip, above the tape
+        rows_b = blade_rows(L)
+        found.append(list(map(int, rows_b)) if rows_b else None)
         blacks.append(float(np.median(L[L < np.percentile(L, 50)])))             # velvet
+        if rows_b:
+            blade = L[rows_b[0]:rows_b[1], w // 2 - 650:w // 2 + 650]
+            steel = blade[blade > 4 * blacks[-1]]                                  # steel, not velvet
+            if steel.size > 1000:
+                mids.append(float(np.percentile(steel, DARK_PCT)))                 # the blade's dark steel
+    report["blade_rows_half"] = found
     scale = 1.0 / max(hi)
     black = float(np.median(blacks)) * scale
-    mid = (float(np.median(mids)) * scale - black) / (1 - black)
-    # solve k so the steel's median lands at MID_TARGET: Lo(k*mid) with W=k
+    mid = (float(np.median(mids)) * scale - black) / (1 - black) if mids else 0.05
+    # solve k so the dark steel lands at DARK_TARGET: Lo(k*mid) with W=k
     lo, hi_k = 1.0, 200.0
     for _ in range(60):
         k = (lo + hi_k) / 2
         Lk = k * mid
         val = Lk * (1 + Lk / (k * k)) / (1 + Lk)
-        lo, hi_k = (k, hi_k) if val < MID_TARGET else (lo, k)
-    report.update({"scale": scale, "black": black, "steel_median_linear": mid, "tone_gain": k})
+        lo, hi_k = (k, hi_k) if val < DARK_TARGET else (lo, k)
+    report.update({"scale": scale, "black": black, "dark_steel_linear": mid, "tone_gain": k})
     os.makedirs(os.path.join(run, "dev"), exist_ok=True)
     out_rows = []
     for r, n in zip(rows, nefs):

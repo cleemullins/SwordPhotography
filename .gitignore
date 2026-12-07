@@ -13,3 +13,4 @@ slider_calibration.json
 
 # Local secrets (the Nikon MCP token goes in NIKON_MCP_TOKEN, never in a file here)
 .env
+checks/

@@ -5,16 +5,23 @@ runs along the bed, in cm. Calibrated 2026-12-05 from two photos, with the
 rail's right end at slide_cm -0.145: the tape at the image centre read
 64.97 cm at slide_cm 44.490 and 69.894 cm at slide_cm 49.436. Higher slide_cm
 moves the centre toward higher tape numbers, 1 cm per cm (the two photos agree
-to 0.2 mm). At this camera height a frame shows about 30 cm of tape
-(about 20 px per mm).
+to 0.2 mm; re-measured 2026-12-06, see TAPE_OFFSET_CM). With the 85 mm lens a frame shows
+about 33 cm of tape (about 18.4 px per mm).
 
-    python slider_scan.py              scan 22 cm to 97 cm, every 5 cm
-    python slider_scan.py 30 60        scan 30 cm to 60 cm, every 5 cm
-    python slider_scan.py 18 97 2.5    every 2.5 cm (the last stop is always included)
+    python slider_scan.py              scan 23 cm to 97 cm, every 2.5 cm
+    python slider_scan.py 30 60        scan 30 cm to 60 cm, every 2.5 cm
+    python slider_scan.py 23 97 5      every 5 cm (the last stop is always included)
+
+The interval sets the strip width the stitch uses (strips meet halfway between frame
+centres). Narrower strips come from nearer the frame centre, so every part of the object
+is seen and lit from the same relative position: 2.5 cm halves the lighting change
+within a strip compared with 5 cm, at twice the shots (~32 for this sword, ~6 min).
+Keep both ends of the object within reach of a frame centre, so the end strips are not
+stretched: a frame centre reaches tape ~22.2-110.6 cm.
     python slider_scan.py 97 18 2      any start, stop and interval in tape cm, either direction
 
-The frame centre can reach tape readings from about 21.3 cm to 109.7 cm (the
-rail's travel minus 1 cm at each end). A stop outside that is refused; an
+The frame centre can reach tape readings from about 22.2 cm to 110.6 cm (the
+rail's travel minus 1 cm at each end; 2026-12-06 offset). A stop outside that is refused; an
 object end just outside it is still in frame, since a frame spans ~30 cm.
 
 Every position is an absolute target (not a step from the last one), so
@@ -44,13 +51,15 @@ import slider_goto
 # new right end in slider_calibration.json), shift by the same amount: the tape is
 # fixed relative to the rail's ends.
 CAL_RIGHT_END_CM = -0.145
-TAPE_OFFSET_CM = 20.469 - (slider_goto.RIGHT_END_CM - CAL_RIGHT_END_CM)
+# 20.469 measured 2026-12-05; +0.915 after the camera was re-aimed for the 85 mm lens on 2026-12-06
+# (the frame centre read 0.95 and 0.88 cm above the old value in two frames, by the tape's labels).
+TAPE_OFFSET_CM = 21.384 - (slider_goto.RIGHT_END_CM - CAL_RIGHT_END_CM)
 # Other things on the bed, as tape readings (cm). Both lie beside the blade, so they
 # appear in the scan's frames too.
-GRAY_CARD_TAPE_CM = (55.5, 64.5)   # gray card, for white balance; None if not on the bed
+GRAY_CARD_TAPE_CM = (51.0, 59.0)   # gray card, for white balance; None if not on the bed (moved 2026-12-06, centred ~55)
 HABAKI_TAPE_CM = (54.0, 60.0)      # the habaki, lying beside the blade
-FRAME_HALF_WIDTH_CM = 15.0         # a frame shows ~30 cm of tape
-DEFAULT_START, DEFAULT_STOP, DEFAULT_INTERVAL = 22.0, 97.0, 5.0   # current sword: tape 18-97 cm; 18 is in the 22 cm frame
+FRAME_HALF_WIDTH_CM = 16.5         # a frame shows ~33 cm of tape (85 mm lens, 2026-12-06; ~30 cm before)
+DEFAULT_START, DEFAULT_STOP, DEFAULT_INTERVAL = 23.0, 97.0, 2.5   # current sword: tape ~20-97 cm; 20 is in the 23 cm frame (22 is out of reach since 2026-12-06)
 SETTLE_S = 1.0              # let vibration die down before each capture
 RUN_ROOT = r"c:\images"     # run folders go here, next to the camera's own output
 

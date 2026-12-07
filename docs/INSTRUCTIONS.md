@@ -140,7 +140,7 @@ Open Claude Code in this folder and say **"Create a run"**. The `create-run` ski
 3. Run:
 
    ```powershell
-   python slider_scan.py              # tape 22 to 97 cm, every 5 cm (16 shots)
+   python slider_scan.py              # tape 23 to 97 cm, every 2.5 cm (31 shots)
    python slider_scan.py 22 97 2.5    # every 2.5 cm (31 shots; the last stop is always included)
    python slider_scan.py 30 60        # any tape range in cm
    ```
@@ -197,26 +197,30 @@ Say **"Stitch a run"** in Claude Code (the `stitch-run` skill), or by hand:
 ```powershell
 python stitch.py runs                                   # runs found, newest first
 python stitch.py info <run>\scan_log.csv                # frames, interval, range
-python stitch.py <run>\scan_log.csv --from 22 --to 97 --end 5   # the sword (tape 18-97 cm)
+python stitch.py <run>\scan_log_dev.csv                   # the whole run, developed frames (see develop.py)
 ```
 
 - **Strip width follows the run.** The interval is read from the log; each frame's strip
   runs halfway to its neighbours, so a 5 cm run uses ±2.5 cm around each frame centre and a
   1 cm run ±0.5 cm. Positions are in the run's own unit (tape cm; inches for old runs).
-  `--end` sets how far the outer strips reach past the first and last frame centres:
-  the sword's tip at tape 18 cm needs `--end 5` when the first stop is 22 cm. The narrower the interval, the closer to the lens centre every strip is,
-  which gives the most even exposure and least distortion.
+  The outer strips reach past the first and last frame centres as far as the object shows in
+  those frames (at least `--end`, default half the interval; `end_used_<unit>` in the report).
+  The narrower the interval, the closer to the lens centre every strip is, which gives the
+  most even lighting and least distortion: 2.5 cm is the default since 2026-12-06.
 - **Placement comes from the images.** Neighbouring frames are matched on the object
   itself (coarse phase correlation, then sub-pixel template matching), so it works for
   any lens or interval, as long as neighbouring frames overlap on the object.
 - **One object at a time.** Objects at different heights are magnified differently
   (box top ~529 px/in, gray card on the bed ~513 px/in on 2026-10-25), and a seam across
   bare velvet matches poorly. Such seams are listed as `weak_seams` in the report.
-- **Outputs** go into the run folder: `stitched_<from>-<to>in.tif` (full resolution),
+- **Outputs** go into the run folder: `stitched_<from>-<to>cm.tif` (full resolution),
   `_preview.jpg`, `_seams.jpg` (full-resolution crops around each seam, to check the
-  joins) and `_report.json` (shifts, match scores, scale).
-- The source is each frame's embedded JPEG preview (8-bit). For a raw-based result,
-  convert the NEFs to 16-bit TIFFs with identical settings first.
+  joins), `_cutout.png` (the object on transparency), the captioned `_transparent.png`,
+  `_black.png` and `_white.png`, `_caption.png` (the caption alone, as a layer) and
+  `_report.json` (shifts, match scores, scale, measurements, caption).
+- The source is each frame's developed PNG from `develop.py` (one white balance from the
+  gray card, one tone curve for the whole run); `scan_log.csv` with the camera's embedded
+  JPEG previews still works for a quick look.
 
 ## 7. Troubleshooting
 

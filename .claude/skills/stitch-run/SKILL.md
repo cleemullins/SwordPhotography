@@ -57,11 +57,11 @@ Ask in one AskUserQuestion call:
    Default `min(1/4" = 0.635 cm, interval/4)` "(Recommended)"; also offer half that, and "None"
    (hard seams, 0).
 
-Only ask about `--end` (how far the outer strips reach past the first and last frame
+Only ask about `--end` (the least the outer strips reach past the first and last frame
 centres, default half the interval) or `--margin` (space around the object, default
-1/4" = 0.635 cm) if the user brings it up. An object end that lies outside the first or
-last frame centre (e.g. the sword's tip at tape 18 cm with the first stop at 22 cm) needs
-`--end` at least that far (here 4 cm, plus a margin).
+1/4" = 0.635 cm) if the user brings it up. The outer strips reach further on their own when
+the object extends further in the end frames (`end_used_<unit>` in the report), so an object
+end past the first or last frame centre no longer needs `--end`.
 
 ## 3. Stitch
 
@@ -70,8 +70,11 @@ python stitch.py <run>\scan_log.csv --from <from> --to <to> --blend <blend>
 ```
 
 It writes `stitched_<from>-<to>cm.tif` (`..in.tif` for an old inch run; full resolution), `..._preview.jpg`,
-`..._seams.jpg` (400 px full-resolution crops centred on each seam) and
-`..._report.json` in the run folder, and prints the report.
+`..._seams.jpg` (400 px full-resolution crops centred on each seam), `..._cutout.png` (the object on
+transparency), the captioned presentation images `..._transparent.png`, `..._black.png` and
+`..._white.png` (caption under the object: run, frames and interval, lens and exposure, white
+balance source, overall length, greatest width, scale, seam quality), `..._caption.png` (the caption
+alone, as a layer) and `..._report.json` in the run folder, and prints the report.
 
 If it exits with "cannot register shots ...", the interval is too wide for the frame or
 the object doesn't reach into both frames: tell the user, and suggest a narrower range.

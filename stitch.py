@@ -8,13 +8,15 @@ Options (all optional; defaults come from the run itself). Positions and lengths
 the run's own unit: tape cm for runs logged with target_tape_cm, ruler inches for older
 runs logged with target_inch.
     --from X --to X         range of frame centres to use (default: the whole run)
-    --end X                 how far the outer strips reach past the first/last frame centre
-                            (default: half the interval)
+    --end X                 the least the outer strips reach past the first/last frame centre
+                            (default: half the interval). They reach further on their own when
+                            the object extends further in the end frames (end_used in the report).
     --blend X               cross-fade width at each seam (default: 1/4" (0.635 cm) or a
                             quarter of the interval, whichever is smaller)
     --margin X              space kept around the object when cropping (default 1/4" = 0.635 cm)
     --out PATH              output path without extension (default: next to the log,
                             stitched_<from>-<to>cm or ..in)
+    --note TEXT             added to the caption's title, e.g. "ura side"
 
 How it works
 - The interval between shots is read from the log (target_tape_cm, or target_inch). Each frame
@@ -49,14 +51,21 @@ How it works
   cutout_see_through_holes; the outline is smoothed and anti-aliased, and edge pixels take the
   steel's colour, so there's no dark fringe on a light background. --no-cutout skips it.
 
-Writes OUT_cutout.png, OUT.tif (full resolution), OUT_preview.jpg (quarter size), OUT_seams.jpg
-(400 px full-resolution crops centred on each seam) and OUT_report.json.
+- Presentation: the cutout with a two-line caption under it (run, frames and interval, lens and
+  exposure, white balance source; overall length, greatest width, scale, seam quality) as
+  OUT_transparent.png (grey text), OUT_black.png (white text) and OUT_white.png (black text), plus
+  OUT_caption.png, the caption alone on transparency, to use as a layer.
+
+Writes OUT_cutout.png, OUT_transparent.png, OUT_black.png, OUT_white.png, OUT_caption.png,
+OUT.tif (full resolution), OUT_preview.jpg (quarter size), OUT_seams.jpg (400 px full-resolution
+crops centred on each seam) and OUT_report.json.
 """
 import argparse
 import csv
 import glob
 import json
 import os
+import re
 import sys
 
 import cv2
@@ -79,6 +88,8 @@ CUTOUT_REACH_PX = 8
 CUTOUT_VELVET_STEP = 6        # ...and less than this above it surely velvet; the outline goes on the strongest edge between
 CUTOUT_FIBRE_PX = 2           # velvet fibres up to ~2x this wide that touch the outline are dropped from the cutout
 CUTOUT_SMOOTH_PX = 2.0        # outline smoothing (Gaussian sigma): removes pixel-scale bumps, keeps the shape
+CAPTION_FONT = r"C:\Windows\Fonts\arial.ttf"   # falls back to Pillow's default font if missing
+CAPTION_DIV = 110             # caption font height = image width / this
 CUTOUT_SPECK_PX = 50         # holes smaller than this are always filled (dark specks on the steel)
 OBJECT_COL_SHARE = 0.10      # a column shows the object if this share of the object rows is brighter than OBJECT_THRESHOLD
 
@@ -88,7 +99,7 @@ OBJECT_COL_SHARE = 0.10      # a column shows the object if this share of the ob
 # Log columns and length of 1/4" for each unit a run can be logged in.
 UNITS = {
     "cm": {"target": "target_tape_cm", "actual": "actual_tape_cm", "suffix": "cm", "quarter_inch": 0.635,
-           "ruler_top": 0.58},        # metric tape (2026-12): rows ~2400-2860 of 4032
+           "ruler_top": 0.68},        # metric tape: below ~73% of the frame height with the 85 mm lens (2026-12-06); was ~58% before
 
     "inch": {"target": "target_inch", "actual": "actual_inch", "suffix": "in", "quarter_inch": 0.25,
              "ruler_top": 0.72},       # inch ruler along the bottom edge
@@ -414,6 +425,92 @@ def cutout(image, obj):
     return out, holes
 
 
+def object_measurements(alpha, px_per_unit):
+    """Overall length and greatest width of the cut-out object, in run units."""
+    m = alpha > 128
+    cols = np.where(m.any(axis=0))[0]
+    if cols.size == 0:
+        return None, None
+    length = (cols.max() - cols.min() + 1) / px_per_unit
+    widths = [np.ptp(np.where(m[:, x])[0]) + 1 for x in cols[::10] if m[:, x].any()]
+    return round(float(length), 2), round(float(max(widths)) / px_per_unit, 2)
+
+
+def caption_lines(report, run_dir, length, width, note=None):
+    """Two short lines describing the run and the result, for the presentation images.
+    `note` (e.g. "ura side") is added to the title."""
+    unit = report["unit"]; sfx = UNITS[unit]["suffix"]
+    name = os.path.basename(os.path.normpath(run_dir))
+    m = re.match(r"(?:Scan )?(\d{4}-\d{2}-\d{2})[ T](\d{2})-(\d{2})", name)
+    title = f"Scan {m.group(1)} {m.group(2)}:{m.group(3)}" if m else name
+    if note:
+        title += f" — {note}"
+    cam = ""
+    dev_path = os.path.join(run_dir, "dev_report.json")
+    if os.path.exists(dev_path):
+        with open(dev_path) as f:
+            dev = json.load(f)
+        fr = dev.get("frames", [{}])[0]
+        parts = []
+        if fr.get("focal_mm"):
+            parts.append(f"{fr['focal_mm']:g} mm")
+        if fr.get("shutter"):
+            parts.append(f"{fr['shutter']} s f/{fr['f']:g} ISO {fr['iso']}")
+        if dev.get("wb_source"):
+            parts.append(f"white balance from {dev['wb_source']}")
+        cam = ", ".join(parts)
+    n = len(report["frames"])
+    line1 = f"{title}   \u00b7   {n} frames every {report[f'interval_{unit}']:g} {sfx}" + (f", {cam}" if cam else "")
+    seams = report["seams"]
+    step = max(abs(x.get("brightness_step_stops", 0.0)) for x in seams) if seams else 0.0
+    size = []
+    if length:
+        size.append(f"overall length {length:.1f} {sfx}")
+    if width:
+        size.append(f"greatest width {width:.2f} {sfx}")
+    size.append(f"{report[f'object_px_per_{unit}']:.0f} px/{sfx}")
+    line2 = "   \u00b7   ".join(size) + f"   \u00b7   {len(seams)} seams, worst match {report['worst_seam_score']:.3f}, " \
+            f"largest brightness step {step:.2f} stop"
+    return [line1, line2]
+
+
+def write_presentations(out, cut, lines):
+    """The cutout with a caption under it: transparent (grey text), on black (white text), on
+    white (black text), and the caption alone on transparency (a layer for Photoshop)."""
+    from PIL import Image, ImageDraw, ImageFont
+    h, w = cut.shape[:2]
+    size = max(24, w // CAPTION_DIV)
+    try:
+        font = ImageFont.truetype(CAPTION_FONT, size)
+    except OSError:
+        font = ImageFont.load_default(size=size)
+    pad = size
+    band = pad + int(size * 1.5) * len(lines) + pad
+    rgba = Image.fromarray(cv2.cvtColor(cut, cv2.COLOR_BGRA2RGBA))
+    written = []
+    for suffix, bg, fg in (("transparent", None, (128, 128, 128, 255)),
+                           ("black", (0, 0, 0, 255), (255, 255, 255, 255)),
+                           ("white", (255, 255, 255, 255), (0, 0, 0, 255))):
+        canvas = Image.new("RGBA", (w, h + band), bg or (0, 0, 0, 0))
+        if bg:
+            canvas.alpha_composite(rgba, (0, 0))
+        else:
+            canvas.paste(rgba, (0, 0))
+        draw = ImageDraw.Draw(canvas)
+        for i, line in enumerate(lines):
+            draw.text((pad, h + pad + i * int(size * 1.5)), line, fill=fg, font=font)
+        path = f"{out}_{suffix}.png"
+        canvas.save(path, compress_level=3)
+        written.append(path)
+    layer = Image.new("RGBA", (w, h + band), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    for i, line in enumerate(lines):
+        draw.text((pad, h + pad + i * int(size * 1.5)), line, fill=(128, 128, 128, 255), font=font)
+    layer.save(f"{out}_caption.png", compress_level=3)
+    written.append(f"{out}_caption.png")
+    return written
+
+
 def seam_montage(image, seam_xs, half=200):
     crops = []
     for x in seam_xs:
@@ -426,7 +523,7 @@ def seam_montage(image, seam_xs, half=200):
 
 
 def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, out=None, match_gain=True,
-           level=True, make_cutout=True):
+           level=True, make_cutout=True, note=None):
     info = run_info(log_path)
     unit = info["unit"]
     col = UNITS[unit]
@@ -485,9 +582,34 @@ def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, o
     # Strips: each frame's centre column +/- halfway to its neighbours; the outer strips
     # reach `end` (run units) past the first and last centres.
     centres = [w / 2 + ox for ox, _ in offsets]
-    end_px = end * px_per_unit
-    bounds = [centres[0] - end_px] + [(a + b) / 2 for a, b in zip(centres, centres[1:])] + [centres[-1] + end_px]
     blend_px = blend * px_per_unit
+    # The outer strips reach at least `end` past the end centres, and further when the object
+    # does: as far as it shows in the end frames plus the crop margin, within the frame.
+    max_end_px = w / 2 - blend_px - 2
+
+    def needed_end_px(im, left_side):
+        """How far the object reaches past the frame centre towards that side: the run of object
+        columns starting at the centre (gaps under half a unit allowed), so something else
+        near the frame's edge doesn't count."""
+        cols = object_cols(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), rows)
+        c = w / 2
+        sel = cols[cols <= c][::-1] if left_side else cols[cols >= c]
+        if sel.size == 0:
+            return 0.0
+        gap = 0.5 * px_per_unit
+        if abs(sel[0] - c) > gap:                   # the object doesn't reach the centre on this side
+            return 0.0
+        edge = sel[0]
+        for x in sel[1:]:
+            if abs(x - edge) > gap:
+                break
+            edge = x
+        extent = (c - edge) if left_side else (edge - c)
+        return extent + margin * px_per_unit + blend_px
+
+    end_l_px = min(max(end * px_per_unit, needed_end_px(images[0], True)), max_end_px)
+    end_r_px = min(max(end * px_per_unit, needed_end_px(images[-1], False)), max_end_px)
+    bounds = [centres[0] - end_l_px] + [(a + b) / 2 for a, b in zip(centres, centres[1:])] + [centres[-1] + end_r_px]
     min_oy, max_oy = min(o[1] for o in offsets), max(o[1] for o in offsets)
     left = int(np.floor(bounds[0] - blend_px))
     width = int(np.ceil(bounds[-1] + blend_px)) - left
@@ -571,7 +693,10 @@ def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, o
         y0, y1 = 0, height
         x0, x1 = int(bounds[0] - left), int(bounds[-1] - left)
     result = canvas[y0:y1, x0:x1]
-    uncovered = int((covered[y0:y1, x0:x1] == 0).sum())
+    unc = covered[y0:y1, x0:x1] == 0
+    uncovered = int(unc.sum())
+    uys, uxs = np.where(unc)
+    uncovered_bbox = [int(uxs.min()), int(uys.min()), int(uxs.max()) + 1, int(uys.max()) + 1] if uncovered else None
     cut, holes = cutout(result, obj[y0:y1, x0:x1]) if (obj is not None and make_cutout) else (None, 0)
     seam_xs = [x - x0 for x, _ in seam_pts]
 
@@ -582,14 +707,17 @@ def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, o
     if montage is not None:
         cv2.imwrite(out + "_seams.jpg", montage, [cv2.IMWRITE_JPEG_QUALITY, 92])
     outputs = [out + ".tif", out + "_preview.jpg", out + "_seams.jpg"]
+    length = width = None
     if cut is not None:
         cv2.imwrite(out + "_cutout.png", cut, [cv2.IMWRITE_PNG_COMPRESSION, 3])
         outputs.insert(0, out + "_cutout.png")
+        length, width = object_measurements(cut[..., 3], px_per_unit)
     report = {
         "log": os.path.abspath(log_path),
         "unit": unit,
         f"interval_{unit}": interval, f"from_{unit}": first, f"to_{unit}": last,
-        f"end_{unit}": end, f"blend_{unit}": blend, f"margin_{unit}": margin,
+        f"end_{unit}": end, f"end_used_{unit}": [round(end_l_px / px_per_unit, 2), round(end_r_px / px_per_unit, 2)],
+        f"blend_{unit}": blend, f"margin_{unit}": margin,
         "frames": [{"shot": fr["shot"], f"target_{unit}": fr["target"], f"actual_{unit}": fr["pos"],
                     "offset_px": [round(o[0], 2), round(o[1], 2)]} for fr, o in zip(frames, offsets)],
         "seams": seams,
@@ -601,12 +729,19 @@ def stitch(log_path, first=None, last=None, end=None, blend=None, margin=None, o
         "object_rows_in_frame": [int(rows[0]), int(rows[1])],
         "level_angle_deg": round(float(angle), 3),
         "uncovered_px": uncovered,
+        "uncovered_bbox": uncovered_bbox,                   # [x0, y0, x1, y1] within the output, if any
         "size_px": [int(result.shape[1]), int(result.shape[0])],
         f"size_{unit}": [round(result.shape[1] / px_per_unit, 2), round(result.shape[0] / px_per_unit, 2)],
         "seam_x_px": [round(x, 1) for x in seam_xs],
         "cutout_see_through_holes": holes if cut is not None else None,
+        f"object_length_{unit}": length,
+        f"object_width_{unit}": width,
         "outputs": outputs,
     }
+    if cut is not None:
+        lines = caption_lines(report, os.path.dirname(os.path.abspath(log_path)), length, width, note)
+        report["caption"] = lines
+        outputs.extend(write_presentations(out, cut, lines))
     with open(out + "_report.json", "w") as f:
         json.dump(report, f, indent=2)
     return report
@@ -633,9 +768,10 @@ def main():
                    help="don't rotate the result so the object's centre line is horizontal")
     p.add_argument("--no-cutout", dest="make_cutout", action="store_false",
                    help="don't write OUT_cutout.png (the object over a transparent background)")
+    p.add_argument("--note", help="added to the caption title, e.g. ura side")
     a = p.parse_args()
     report = stitch(a.log, a.first, a.last, a.end, a.blend, a.margin, a.out, a.match_gain, a.level,
-                    a.make_cutout)
+                    a.make_cutout, a.note)
     print(json.dumps(report, indent=2))
 
 
